@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import Foundation
 
 /// Retain the beginning of a voice turn until the virtual input is ready.
@@ -48,16 +51,27 @@ public struct SessionPolicy {
     /// The caller limits initial route retries for saved Macs to two.
     /// The caller cancels retries on an explicit exit or authentication failure.
     public mutating func retryDelay() -> Double? {
+#if C3_BLOOD
+        let ms = c3_retry_ms(Int64(retries))
+        guard ms > 0 else { return nil }
+        retries += 1
+        return Double(ms) / 1000
+#else
         let delays = [0.15, 0.4, 0.9, 1.8, 3.6]
         guard retries < delays.count else { return nil }
         defer { retries += 1 }
         return delays[retries]
+#endif
     }
 
     /// Give an active local negotiation more time than a silent or remote one.
     public static func fallbackDelay(remote: Bool, hasOffer: Bool, connected: Bool) -> Double {
+#if C3_BLOOD
+        return c3_fallback(remote, hasOffer, connected)
+#else
         if connected { return 2.5 }
         return remote || !hasOffer ? 0.7 : 2.0
+#endif
     }
 }
 
@@ -116,12 +130,16 @@ public struct RelayPacing {
         smoothed = samples == 0 ? ms : 0.85 * smoothed + 0.15 * ms
         samples += 1
         guard samples.isMultiple(of: 30) else { return }
+#if C3_BLOOD
+        kbps = Int(c3_bitrate(Int64(kbps), Int64(ceiling), smoothed, baseline))
+#else
         let floor = min(ceiling, 600)
         if smoothed > baseline * 1.5 + 25 {
             kbps = max(floor, kbps * 4 / 5)
         } else if smoothed < baseline * 1.15 + 15 {
             kbps = min(ceiling, kbps + max(1, ceiling / 20))
         }
+#endif
         window = min(maxWindow, max(2, Int(ceil(min(60, baseline * fps / 1000))) + 1))
     }
 }

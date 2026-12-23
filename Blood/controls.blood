@@ -1,0 +1,27 @@
+namespace c3
+
+@export("c3_viewport")
+pub fn viewport(pointer: f64, content: f64, width: f64, current: f64, center: bool) -> f64 {
+    if content <= width { return (content - width) / 2.0 }
+    let point = pointer * content
+    let margin = width * 0.2
+    let target = if center { point - width / 2.0 } else {
+        (point - margin).min(current.max(point - width + margin))
+    }
+    target.min(content - width).max(0.0)
+}
+
+@export("c3_keyboard")
+pub fn keyboard(width: f64, height: f64) -> f64 {
+    if width < 540.0 || height < 440.0 { return 0.0 }
+    (height * 0.46).max(236.0).min(330.0)
+}
+
+@export("c3_gesture")
+pub fn gesture(dx: f64, dy: f64) -> i32 {
+    if dx.abs() >= 55.0 && dx.abs() > dy.abs() * 1.5 {
+        return if dx < 0.0 { 1 } else { 2 }
+    }
+    if dy <= -50.0 && dy.abs() > dx.abs() * 1.5 { return 3 }
+    0
+}

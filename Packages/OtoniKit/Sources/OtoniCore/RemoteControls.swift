@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import Foundation
 
 /// Local pointer for the phone's indirect trackpad. Reuse the same normalized
@@ -170,12 +173,16 @@ public enum PointerViewport {
     /// Keep the pointer inside a central area without panning on every movement.
     public static func offset(pointer: CGFloat, content: CGFloat, viewport: CGFloat,
                               current: CGFloat, center: Bool) -> CGFloat {
+#if C3_BLOOD
+        return c3_viewport(pointer, content, viewport, current, center)
+#else
         guard content > viewport else { return (content - viewport) / 2 }
         let point = pointer * content
         let margin = viewport * 0.2
         let target = center ? point - viewport / 2 :
             min(point - margin, max(current, point - viewport + margin))
         return max(0, min(content - viewport, target))
+#endif
     }
 }
 
@@ -183,8 +190,13 @@ public enum PointerViewport {
 /// A real hinge always takes precedence over this flat-screen sizing policy.
 public enum FlatKeyboard {
     public static func height(in size: CGSize) -> CGFloat? {
+#if C3_BLOOD
+        let height = c3_keyboard(size.width, size.height)
+        return height > 0 ? CGFloat(height) : nil
+#else
         guard size.width >= 540, size.height >= 440 else { return nil }
         return min(330, max(236, size.height * 0.46))
+#endif
     }
 }
 
@@ -192,9 +204,18 @@ public enum DesktopGesture: Equatable {
     case previous, next, keyboard
 
     public static func resolve(dx: CGFloat, dy: CGFloat) -> Self? {
+#if C3_BLOOD
+        switch c3_gesture(dx, dy) {
+        case 1: return .next
+        case 2: return .previous
+        case 3: return .keyboard
+        default: return nil
+        }
+#else
         if abs(dx) >= 55 && abs(dx) > abs(dy) * 1.5 { return dx < 0 ? .next : .previous }
         if dy <= -50 && abs(dy) > abs(dx) * 1.5 { return .keyboard }
         return nil
+#endif
     }
 
     public var shortcut: InputEvent? {

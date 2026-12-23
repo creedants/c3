@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
@@ -234,8 +237,12 @@ final class InputInjector {
         pcm.withUnsafeBytes { raw -> Bool in
             let s = raw.bindMemory(to: Int16.self)
             guard !s.isEmpty else { return false }
+#if C3_BLOOD
+            let sum = c3_energy(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+#else
             var sum: Double = 0
             for v in s { let f = Double(Int16(littleEndian: v)) / 32768; sum += f * f }
+#endif
             return sqrt(sum / Double(s.count)) > 0.0056
         }
     }

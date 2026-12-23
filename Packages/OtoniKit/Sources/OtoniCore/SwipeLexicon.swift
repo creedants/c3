@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import Foundation
 
 /// Match a stroke to the path through a word's key centers, independently of
@@ -57,6 +60,16 @@ public struct SwipeLexicon: Sendable {
     }
 
     private static func sample(_ points: [CGPoint]) -> (length: CGFloat, points: [CGPoint])? {
+#if C3_BLOOD
+        var result = [CGPoint](repeating: .zero, count: 21)
+        let value = points.withUnsafeBytes { input in
+            result.withUnsafeMutableBytes { output in
+                c3_resample(input.bindMemory(to: Double.self).baseAddress, input.count / 8,
+                          output.bindMemory(to: Double.self).baseAddress, output.count / 8)
+            }
+        }
+        return value > 0 ? (CGFloat(value), result) : nil
+#else
         guard points.count >= 2 else { return nil }
         var lengths: [CGFloat] = [0]
         for (a,b) in zip(points, points.dropFirst()) {
@@ -73,6 +86,7 @@ public struct SwipeLexicon: Sendable {
             result.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
         }
         return (total, result)
+#endif
     }
 }
 
@@ -80,6 +94,16 @@ public struct SwipeLexicon: Sendable {
 /// steps so slow turns and dense touch samples don't produce sharp corners.
 public enum SwipeTrail {
     public static func points(_ touches: [CGPoint]) -> [CGPoint] {
+#if C3_BLOOD
+        var result = [CGPoint](repeating: .zero, count: 19)
+        let value = touches.withUnsafeBytes { input in
+            result.withUnsafeMutableBytes { output in
+                c3_trail(input.bindMemory(to: Double.self).baseAddress, input.count / 8,
+                          output.bindMemory(to: Double.self).baseAddress, output.count / 8)
+            }
+        }
+        return result.prefix(Int(value)).reversed()
+#else
         guard let tip = touches.last else { return [] }
         let spacing: CGFloat = 12
         var samples = [tip]
@@ -106,5 +130,6 @@ public enum SwipeTrail {
             rounded[i] = CGPoint(x: (a.x + 2 * b.x + c.x) / 4, y: (a.y + 2 * b.y + c.y) / 4)
         }
         return rounded.reversed()
+#endif
     }
 }

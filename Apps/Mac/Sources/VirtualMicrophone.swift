@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -122,10 +125,17 @@ final class VirtualMicrophone {
             guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else { return }
             buf.frameLength = AVAudioFrameCount(frames)
             let out = buf.floatChannelData![0]
+#if C3_BLOOD
+            let decoded = data.withUnsafeBytes { raw in
+                c3_decode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, out, frames)
+            }
+            guard decoded == frames else { return }
+#else
             data.withUnsafeBytes { raw in
                 let samples = raw.bindMemory(to: Int16.self)
                 for i in 0..<frames { out[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
             }
+#endif
             player.scheduleBuffer(buf)
             if !player.isPlaying { player.play() }
         }

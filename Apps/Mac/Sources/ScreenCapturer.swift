@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import AudioToolbox
 import CoreMedia
 import Foundation
@@ -262,10 +265,19 @@ final class DesktopSound: NSObject, SCStreamOutput, SCStreamDelegate {
             CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * 4, destination: $0.baseAddress!)
         }
         guard status == noErr else { return }
+#if C3_BLOOD
+        var encoded = Data(count: count * 2)
+        let written = encoded.withUnsafeMutableBytes { raw in
+            c3_encode(frames, count, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        }
+        guard written == encoded.count else { return }
+        pending.append(encoded)
+#else
         for sample in frames {
             var value = Int16(clamping: Int(max(-1, min(1, sample.isFinite ? sample : 0)) * 32767)).littleEndian
             withUnsafeBytes(of: &value) { pending.append(contentsOf: $0) }
         }
+#endif
         // 20 ms mono PCM. Limit the in-flight window even on slow relays.
         while pending.count >= 1920 {
             let chunk = Data(pending.prefix(1920))

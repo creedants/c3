@@ -1,0 +1,25 @@
+namespace c3
+
+@export("c3_retry_ms")
+pub fn retry_ms(attempt: i64) -> i64 {
+    match attempt { 0 => 150, 1 => 400, 2 => 900, 3 => 1800, 4 => 3600, _ => 0 }
+}
+
+@export("c3_fallback")
+pub fn fallback(remote: bool, offer: bool, connected: bool) -> f64 {
+    if connected { 2.5 } else if remote || !offer { 0.7 } else { 2.0 }
+}
+
+@export("c3_bitrate")
+pub fn bitrate(current: i64, ceiling: i64, avg: f64, baseline: f64) -> i64 {
+    if avg > baseline * 1.5 + 25.0 {
+        let floor = if ceiling < 600 { ceiling } else { 600 }
+        let next = current * 4 / 5
+        return if next < floor { floor } else { next }
+    }
+    if avg < baseline * 1.15 + 15.0 {
+        let next = current + if ceiling < 20 { 1 } else { ceiling / 20 }
+        return if next > ceiling { ceiling } else { next }
+    }
+    current
+}

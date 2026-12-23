@@ -1,0 +1,38 @@
+namespace c3
+
+// PCM is little endian and can start at an unaligned offset on either peer.
+fn sample(bytes: [u8], i: u64) -> f32 {
+    let raw = bytes[i].to_i32() + bytes[i+1].to_i32() * 256
+    let signed = if raw >= 32768 { raw - 65536 } else { raw }
+    signed.to_f32() / 32768.0
+}
+
+@export("c3_decode")
+pub fn decode(bytes: [u8], mut audio: [f32]) -> u64 {
+    if bytes.len() / 2 != audio.len() { return 0 }
+    for i in 0..audio.len() { audio[i] = sample(bytes, i * 2) }
+    audio.len()
+}
+
+@export("c3_energy")
+pub fn energy(bytes: [u8]) -> f64 {
+    let sum = 0.0
+    for i in 0..(bytes.len() / 2) {
+        let v = sample(bytes, i * 2).to_f64()
+        sum += v * v
+    }
+    sum
+}
+
+@export("c3_encode")
+pub fn encode(audio: [f32], mut bytes: [u8]) -> u64 {
+    if audio.len() * 2 != bytes.len() { return 0 }
+    for i in 0..audio.len() {
+        let x = audio[i]
+        let v = if !x.is_finite() { 0.0 } else if x < -1.0 { -1.0 } else if x > 1.0 { 1.0 } else { x }
+        let raw = (v * 32767.0).to_i32() + 65536
+        bytes[i*2] = (raw % 256).to_u8()
+        bytes[i*2+1] = ((raw / 256) % 256).to_u8()
+    }
+    bytes.len()
+}

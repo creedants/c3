@@ -1,0 +1,78 @@
+namespace c3
+
+// Interleaved doubles match 64-bit CGPoint. Always walk from the newest
+// touch so long histories have bounded output and no heap allocation.
+fn distance(x: f64, y: f64) -> f64 { (x*x + y*y).sqrt() }
+
+@export("c3_trail")
+pub fn trail(points: [f64], mut out: [f64]) -> u64 {
+    if points.len() < 2 || points.len() % 2 != 0 || out.len() < 38 { return 0 }
+    let i = points.len() - 2
+    let x = points[i]
+    let y = points[i+1]
+    out[0] = x
+    out[1] = y
+    let n: u64 = 2
+    let remaining = 12.0
+    while i > 0 && n < 38 {
+        i -= 2
+        let a = points[i]
+        let b = points[i+1]
+        let length = distance(a-x, b-y)
+        while length >= remaining && n < 38 {
+            let t = remaining / length
+            x += (a-x)*t
+            y += (b-y)*t
+            out[n] = x
+            out[n+1] = y
+            n += 2
+            length -= remaining
+            remaining = 12.0
+        }
+        remaining -= length
+        x = a
+        y = b
+    }
+    if n < 38 && remaining < 11.5 {
+        out[n] = x
+        out[n+1] = y
+        n += 2
+    }
+    for axis in 0..2 {
+        let prev = out[axis]
+        let j = axis + 2
+        while j + 2 < n {
+            let current = out[j]
+            out[j] = (prev + 2.0*current + out[j+2]) / 4.0
+            prev = current
+            j += 2
+        }
+    }
+    n / 2
+}
+
+@export("c3_resample")
+pub fn resample(p: [f64], mut out: [f64]) -> f64 {
+    if p.len() < 4 || p.len() % 2 != 0 || out.len() < 42 { return 0.0 }
+    let total = 0.0
+    for k in 1..(p.len()/2) {
+        let i = k * 2
+        total += distance(p[i]-p[i-2], p[i+1]-p[i-1])
+    }
+    if total <= 0.0 || !total.is_finite() { return 0.0 }
+    let j: u64 = 2
+    let start = 0.0
+    let end = distance(p[2]-p[0], p[3]-p[1])
+    for k in 0..21 {
+        let d = total * k.to_f64() / 20.0
+        while j + 2 < p.len() && end < d {
+            start = end
+            j += 2
+            end += distance(p[j]-p[j-2], p[j+1]-p[j-1])
+        }
+        let t = (d-start) / (end-start).max(0.0001)
+        out[k*2] = p[j-2] + (p[j]-p[j-2])*t
+        out[k*2+1] = p[j-1] + (p[j+1]-p[j-1])*t
+    }
+    total
+}

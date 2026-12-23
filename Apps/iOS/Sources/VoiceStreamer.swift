@@ -1,3 +1,6 @@
+#if C3_BLOOD
+import C3Blood
+#endif
 import AVFoundation
 import Combine
 import Foundation
@@ -134,11 +137,18 @@ final class DesktopPlayer {
         guard queued < 6, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
               let channel = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = buffer.frameCapacity
+#if C3_BLOOD
+        let decoded = data.withUnsafeBytes { raw in
+            c3_decode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, channel, count)
+        }
+        guard decoded == count else { return }
+#else
         data.withUnsafeBytes { bytes in
             for i in 0..<count {
                 channel[i] = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768
             }
         }
+#endif
         queued += 1
         let token = generation
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in

@@ -1,0 +1,5 @@
+Package {
+    name: "c3"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["c3_*"] }
+}
