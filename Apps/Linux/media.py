@@ -8,7 +8,7 @@ from fractions import Fraction
 import av
 from PIL import Image
 
-from desktop import command, query
+from desktop import command, query, stop_pipe
 from protocol import b64, wrap
 
 
@@ -130,6 +130,4 @@ class Media:
         except asyncio.IncompleteReadError:
             await self.channel.send(wrap("desktop", wrap("speakers", False)))
         finally:
-            if proc.returncode is None:
-                proc.terminate()
-            await proc.wait()
+            await stop_pipe(proc)

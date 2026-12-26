@@ -1,11 +1,24 @@
 """Hyprland desktop adapter. Only called after authentication."""
 import asyncio
+import contextlib
 import json
 import math
 import re
 import secrets
 
 from evdev import UInput, ecodes as ec
+
+
+async def stop_pipe(proc):
+    # A cancelled frame read may leave stdout paused at the stream high-water
+    # mark. Waiting for process exit without draining it can block reconnection.
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    if proc.stdout:
+        while await proc.stdout.read(65536):
+            pass
+    await proc.wait()
 
 
 async def command(*args, data=None):
@@ -19,8 +32,7 @@ async def command(*args, data=None):
         return output
     finally:
         if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
+            await stop_pipe(proc)
 
 
 async def query(name):

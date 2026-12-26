@@ -183,3 +183,14 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
             dispatch.assert_awaited_once_with('window.move({workspace="16",follow=false,window="address:0xabc"})')
             windows.clear()
             self.assertFalse(await desktop.workspace_action(event))
+
+    async def test_disconnect_with_backed_up_capture_pipe(self):
+        from desktop import stop_pipe
+        import sys
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes(4000000))",
+            stdout=asyncio.subprocess.PIPE, limit=1024)
+        await proc.stdout.readexactly(1)
+        await asyncio.sleep(.05)
+        await asyncio.wait_for(stop_pipe(proc), 2)
+        self.assertIsNotNone(proc.returncode)
