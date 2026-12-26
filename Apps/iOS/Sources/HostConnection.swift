@@ -30,6 +30,7 @@ final class HostConnection: ObservableObject {
     /// What Skydive is showing on the Mac (nil until the Mac reports it).
     @Published private(set) var skydive: SkydiveState?
     /// Whether the Mac's "C3 Microphone" can take live voice.
+    var isOmarchy: Bool { hostInfo?.isOmarchy == true }
     @Published private(set) var voice: VoiceStatus?
     private var voiceSeq = 0
     private var voiceLive = false

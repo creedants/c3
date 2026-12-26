@@ -15,7 +15,7 @@ Switch computers from the same menu. Some iPhone labels still say Mac. If connec
 ## Controls
 
 - H.264 over the encrypted socket starts after the client's direct connection timeout. Low Data uses JPEG. One authenticated session shares the focused output selected at connection time. Use a single monitor and reconnect after a display layout change.
-- Tap, trackpad, drag, scroll, swipe typing and Duo keyboard controls use the existing client. Command maps to Control, Option to Alt, Option–Delete to Control–Backspace. Text uses wtype and leaves the clipboard alone. The Cmd–Tab button cycles visible windows on the active workspace. Previous and next desktop use Hyprland workspace navigation.
+- Tap, trackpad, drag, scroll, swipe typing and Duo keyboard controls use the existing client. On Home, use Super + Space for the menu and Super + Enter for a terminal. Editing shortcuts use Ctrl. The laptop keyboard offers Super and Alt, and physical Command maps to Super. Older clients still map Command to Control. Text uses wtype and leaves the clipboard alone. The Cmd–Tab button cycles visible windows on the active workspace. Previous and next desktop use Hyprland workspace navigation.
 - Focus Window tracks the selected window's visible bounds without resizing the desktop. The speaker toggle streams the default output monitor as 48 kHz mono PCM. Mac-only features including extended display, text-field tracking, Skydive and Skyfall are unavailable.
 
 ## Manage and test

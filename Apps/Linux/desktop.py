@@ -44,7 +44,7 @@ def bounds(window, monitor):
 
 
 def key_args(key, modifiers):
-    mods = {"command": "ctrl", "option": "alt", "control": "ctrl", "shift": "shift"}
+    mods = {"superKey": "logo", "command": "ctrl", "option": "alt", "control": "ctrl", "shift": "shift"}
     args = []
     for mod in dict.fromkeys(mods[m] for m in modifiers if m in mods):
         args += ["-M", mod]

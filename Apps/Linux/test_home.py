@@ -40,6 +40,8 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((frame.width, frame.height), (320, 180))
 
     def test_input(self):
+        self.assertEqual(key_args({"named":{"_0":"space"}}, ["superKey"]), ["-M","logo","-k","space"])
+        self.assertEqual(key_args({"named":{"_0":"return"}}, ["superKey"]), ["-M","logo","-k","Return"])
         self.assertEqual(key_args({"named":{"_0":"delete"}}, []), ["-k","BackSpace"])
         self.assertEqual(key_args({"character":{"_0":"c"}}, ["command"]), ["-M","ctrl","-k","c"])
         self.assertEqual(bounds({"at":[-20,5], "size":[70,50]}, (0,0,100,100)),

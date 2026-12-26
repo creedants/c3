@@ -492,6 +492,7 @@ final class InputInjector {
             case .option: f.insert(.maskAlternate)
             case .control: f.insert(.maskControl)
             case .function: f.insert(.maskSecondaryFn)
+            case .superKey: f.insert(.maskCommand)
             }
         }
         return f

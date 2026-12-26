@@ -150,6 +150,7 @@ struct SessionHome: View {
             }
             sync()
             if phase == .streaming {
+                if connection.isOmarchy { mode = .trackpad }
                 if horizontalFold { enterByFold() }
                 else if verticalSizeClass == .compact { enterByRotation() }
             }
@@ -193,7 +194,7 @@ struct SessionHome: View {
             if canGoFullscreen && !audio.expanded && !PreviewState.current.expandedVoice {
                 HStack(spacing: 10) {
                     Picker("Control mode", selection: $mode) {
-                        Text("Voice").tag(Mode.voice)
+                        if !connection.isOmarchy { Text("Voice").tag(Mode.voice) }
                         Text("Trackpad").tag(Mode.trackpad)
                         Text("Keys").tag(Mode.keys)
                     }
@@ -214,7 +215,7 @@ struct SessionHome: View {
             } else if mode == .trackpad {
                 trackpad
                     .overlay(alignment: leftHanded ? .topTrailing : .topLeading) {
-                        Button("⌘Tab") {
+                        Button(connection.isOmarchy ? "Next" : "⌘Tab") {
                             Haptics.tap(.light)
                             connection.cycleApp(focus: false)
                         }
@@ -222,7 +223,7 @@ struct SessionHome: View {
                         .foregroundStyle(Palette.ink)
                         .frame(width: 60, height: 44)
                         .background(Palette.surface, in: Capsule())
-                        .accessibilityLabel("Command Tab, switch app")
+                        .accessibilityLabel(connection.isOmarchy ? "Next window" : "Command Tab, switch app")
                         .disabled(isPreview || pointer.dragging || connection.phase != .streaming)
                         .padding(6)
                     }
@@ -243,7 +244,7 @@ struct SessionHome: View {
                     .padding(.horizontal, 18)
                     .padding(.bottom, 8)
             } else {
-                RemoteKeyboard(send: sendInput)
+                RemoteKeyboard(omarchy: connection.isOmarchy, send: sendInput)
                     .padding(.horizontal, 18)
                     .padding(.bottom, 8)
             }
@@ -501,7 +502,7 @@ struct StatusPill: View {
 
     var body: some View {
         Menu {
-            Section {
+            if !connection.isOmarchy {
                 Button {
                     Haptics.tap(.medium)
                     connection.send(.skydive(.open))
@@ -752,15 +753,22 @@ private struct ConnectionDetails: View {
                         .disabled(connection.phase != .streaming)
                         .sheet(isPresented: $sharingCamera) { CameraShare(connection: connection) }
                     }
-                    Section("Permissions") {
-                        check("Mac screen", info.permissions.screenRecording, "Allow Screen Recording in Mac System Settings.")
-                        check("Mac control", info.permissions.accessibility, "Allow Accessibility in Mac System Settings.")
-                        check("Mac microphone", connection.voice?.available == true, "Check C3 Microphone on the Mac.")
-                        let mic = AVAudioApplication.shared.recordPermission
-                        if mic == .undetermined {
-                            Text("Tap Talk to request microphone access.")
-                        } else {
-                            check("This microphone", mic == .granted, "Allow the microphone in iOS Settings.")
+                    if info.isOmarchy {
+                        Section("Omarchy") {
+                            Label("Hyprland keyboard and trackpad", systemImage: "keyboard")
+                            Text("Use Super + Space for the menu and Super + Enter for a terminal.")
+                        }
+                    } else {
+                        Section("Permissions") {
+                            check("Mac screen", info.permissions.screenRecording, "Allow Screen Recording in Mac System Settings.")
+                            check("Mac control", info.permissions.accessibility, "Allow Accessibility in Mac System Settings.")
+                            check("Mac microphone", connection.voice?.available == true, "Check C3 Microphone on the Mac.")
+                            let mic = AVAudioApplication.shared.recordPermission
+                            if mic == .undetermined {
+                                Text("Tap Talk to request microphone access.")
+                            } else {
+                                check("This microphone", mic == .granted, "Allow the microphone in iOS Settings.")
+                            }
                         }
                     }
                     if info.supportsDisplaySelection == true && info.displays.count > 1 {

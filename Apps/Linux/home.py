@@ -49,7 +49,7 @@ async def incoming(ws):
 async def session(channel, desktop):
     media = Media(desktop, channel)
     _, _, width, height = desktop.geometry
-    info = dict(hostName="Home", chatGPTInstalled=False, supportsDesktopTools=True,
+    info = dict(hostName="Home", keyboardPlatform="omarchy", chatGPTInstalled=False, supportsDesktopTools=True,
                 supportsWindowFocus=True, supportsAppCycle=True,
                 permissions=dict(screenRecording=True, accessibility=True),
                 displays=[dict(id=1, name=desktop.output, widthPoints=width,

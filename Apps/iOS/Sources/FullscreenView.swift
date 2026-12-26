@@ -28,6 +28,7 @@ struct FullscreenView: View {
     @State private var zoomRequest = 0
     @State private var zoomed = false
     @State private var windowMode = false
+    private var omarchy: Bool { connection.isOmarchy }
     private var canFocusWindow: Bool { connection.hostInfo?.supportsWindowFocus == true }
     private var windowRect: CGRect? { windowMode ? connection.focusedWindow : nil }
     private var canZoomOut: Bool { zoomed || windowRect != nil }
@@ -108,7 +109,7 @@ struct FullscreenView: View {
                                 if audio.expanded {
                                     tool("mic.fill", "Stop talking", active: true) { audio.toggle() }
                                 }
-                                MacTextEntry(draft: $draft, focused: $keyboardFocused, send: sendKey,
+                                MacTextEntry(draft: $draft, focused: $keyboardFocused, send: sendKey, omarchy: omarchy,
                                              closeEntry: { typing = false })
                                     .task {
                                         await Task.yield()
@@ -219,7 +220,7 @@ struct FullscreenView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 194)
                     tool(padOnly ? "keyboard" : "cursorarrow.motionlines",
-                         padOnly ? "Show Mac keyboard" : "Show large trackpad") { padOnly.toggle() }
+                         padOnly ? (omarchy ? "Show Omarchy keyboard" : "Show Mac keyboard") : "Show large trackpad") { padOnly.toggle() }
                 }
                 Menu {
                     desktopOptions
@@ -272,7 +273,7 @@ struct FullscreenView: View {
                 GeometryReader { proxy in
                     HStack(spacing: 8) {
                         if layout == .left { deckTrackpad(large: false).frame(width: proxy.size.width * 0.23) }
-                        LaptopKeyboard(layout: layout, active: canType, send: sendKey, pointer: pointer)
+                        LaptopKeyboard(omarchy: omarchy, layout: layout, active: canType, send: sendKey, pointer: pointer)
                             .id(layout)
                         if layout == .right { deckTrackpad(large: false).frame(width: proxy.size.width * 0.23) }
                     }
@@ -374,14 +375,14 @@ struct FullscreenView: View {
             do { try DesktopPlayer.shared.play(samples) }
             catch {
                 connection?.desktop(.speakers(false))
-                playbackError = "Could not play Mac audio."
+                playbackError = omarchy ? "Could not play Home audio." : "Could not play Mac audio."
             }
         }
         connection.desktop(.speakers(true))
     }
 
     @ViewBuilder private var desktopOptions: some View {
-        Button("Next Window in App (⌘`)", systemImage: "macwindow.on.rectangle") {
+        Button(omarchy ? "Next window in app" : "Next Window in App (⌘`)", systemImage: "macwindow.on.rectangle") {
             if showingOptions { closeOptions { switchApp(sameApp: true) } }
             else { switchApp(sameApp: true) }
         }.disabled(!canType || pointer.dragging)
@@ -391,9 +392,9 @@ struct FullscreenView: View {
             ))
         }
         if toolsAvailable {
-            Button(connection.speakers ? "Mute Mac audio" : "Play Mac audio", systemImage: "speaker.wave.2", action: toggleSound)
-            Toggle("Follow text field", isOn: $followField)
-            if let size = DesktopMessage.displaySize(CGSize(width: availableSize.width,
+            Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio", systemImage: "speaker.wave.2", action: toggleSound)
+            if !omarchy { Toggle("Follow text field", isOn: $followField) }
+            if !omarchy, let size = DesktopMessage.displaySize(CGSize(width: availableSize.width,
                     height: split.map { $0.minY - 4 } ?? (availableSize.height - dockHeight))) {
                 Button("Extend to Duo", systemImage: "display.2") {
                     showingOptions = false
@@ -424,7 +425,7 @@ struct FullscreenView: View {
         }
         if toolsAvailable && (connection.speakers || (wide && !collapsed)) {
             dockButton(connection.speakers ? "speaker.wave.2.fill" : "speaker.slash",
-                       connection.speakers ? "Mute Mac" : "Play Mac audio", active: connection.speakers, action: toggleSound)
+                       connection.speakers ? "Mute desktop" : "Play desktop audio", active: connection.speakers, action: toggleSound)
         }
     }
 
@@ -437,17 +438,17 @@ struct FullscreenView: View {
 
     private var switchAppButton: some View {
         Button { switchApp() } label: {
-            Text("⌘Tab").font(.system(size: 13, weight: .semibold))
+            Text(omarchy ? "Next" : "⌘Tab").font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white).frame(width: 48, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!canType || pointer.dragging)
-        .accessibilityLabel("Command Tab, switch app")
+        .accessibilityLabel(omarchy ? "Next window" : "Command Tab, switch app")
         .accessibilityHint("Tap repeatedly to cycle through apps, then pause to select.")
     }
 
     private var shortcutStrip: some View {
-        let keys = DockShortcuts.keys(dockKeys).filter { $0 != .switchApp }
+        let keys = DockShortcuts.keys(dockKeys).filter { $0 != .switchApp && (!omarchy || $0 != .skyfall) }
         let left = (wide ? 1 : 0) + (connection.voice?.available == true || audio.expanded ? 1 : 0)
             + (toolsAvailable && (wide || connection.speakers) ? 1 : 0)
         let fixed = left + (wide && canFocusWindow ? 1 : 0) + (wide ? 1 : 0) + (flatHeight != nil ? 1 : 0) + 4
@@ -456,11 +457,11 @@ struct FullscreenView: View {
             HStack(spacing: 0) {
                 ForEach(keys, id: \.self) { item in
                     Button { sendShortcut(item) } label: {
-                        Text(item == .enter ? "↵" : item.title)
+                        Text(item == .enter ? "↵" : item.title(omarchy: omarchy))
                             .font(.system(size: item == .enter ? 22 : 13, weight: .semibold))
                             .lineLimit(1).minimumScaleFactor(0.65)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.accessibilityLabel(item.accessibleTitle)
+                    }.accessibilityLabel(item.accessibleTitle(omarchy: omarchy))
                 }
             }
         }.frame(width: min(room, CGFloat(keys.count) * 44), height: 44).disabled(!canType)
@@ -547,13 +548,13 @@ struct FullscreenView: View {
     private var shortcutSettings: some View {
         List {
             Section("Tap to pin or remove") {
-                ForEach(RemoteKey.allCases.filter { $0 != .switchApp }, id: \.self) { key in
+                ForEach(RemoteKey.allCases.filter { $0 != .switchApp && (!omarchy || $0 != .skyfall) }, id: \.self) { key in
                     Button {
                         dockKeys = DockShortcuts.toggle(key, in: dockKeys)
                     } label: {
                         HStack {
-                            Text(key.title).monospaced().frame(width: 68)
-                            Text(key.accessibleTitle)
+                            Text(key.title(omarchy: omarchy)).monospaced().frame(width: 68)
+                            Text(key.accessibleTitle(omarchy: omarchy))
                             Spacer()
                             if DockShortcuts.keys(dockKeys).contains(key) { Image(systemName: "checkmark") }
                         }
@@ -591,7 +592,7 @@ struct FullscreenView: View {
         }
         if dockControl, case .key(let key, let mods) = item.event, mods.isEmpty {
             sendKey(.key(key: key, modifiers: [.control]))
-        } else { sendKey(item.event) }
+        } else { sendKey(item.event(omarchy: omarchy)) }
         dockControl = false
         Haptics.tap(.light)
     }
@@ -619,9 +620,18 @@ struct FullscreenView: View {
                     }
                 }
                 Section("Controls") {
-                    Button("Ask Skyfall (⌃Space)", systemImage: "sparkles") {
-                        closeOptions { sendShortcut(.skyfall) }
-                    }.disabled(!canType)
+                    if omarchy {
+                        Button("Omarchy menu", systemImage: "square.grid.2x2") {
+                            closeOptions { sendShortcut(.spotlight) }
+                        }.disabled(!canType)
+                        Button("Open terminal", systemImage: "terminal") {
+                            closeOptions { sendKey(.key(key: .named(.return), modifiers: [.superKey])) }
+                        }.disabled(!canType)
+                    } else {
+                        Button("Ask Skyfall (⌃Space)", systemImage: "sparkles") {
+                            closeOptions { sendShortcut(.skyfall) }
+                        }.disabled(!canType)
+                    }
                     Toggle("Precision pointer", isOn: $precision)
                     if flatHeight != nil {
                         Button("iPhone keyboard", systemImage: "iphone") {
@@ -669,8 +679,8 @@ struct FullscreenView: View {
         List {
             Button("Shift + Tab") { closeOptions { sendKey(.key(key: .named(.tab), modifiers: [.shift])) } }
             Button("Shift + Enter") { closeOptions { sendKey(.key(key: .named(.return), modifiers: [.shift])) } }
-            ForEach(RemoteKey.allCases, id: \.self) { key in
-                Button(key.accessibleTitle) { closeOptions { sendShortcut(key) } }
+            ForEach(RemoteKey.allCases.filter { !omarchy || $0 != .skyfall }, id: \.self) { key in
+                Button(key.accessibleTitle(omarchy: omarchy)) { closeOptions { sendShortcut(key) } }
             }
         }.navigationTitle("More keys")
     }
@@ -716,7 +726,7 @@ struct FullscreenView: View {
         }, desktopGesture: desktopGesture, pinch: { factor in
             gestureBridge.screen?.pinch(factor)
         })
-        .accessibilityLabel("Mac trackpad")
+        .accessibilityLabel(omarchy ? "Home trackpad" : "Mac trackpad")
         .accessibilityHint("Slide to move, tap to click, hold to drag. Use two fingers to scroll or right-click.")
     }
 

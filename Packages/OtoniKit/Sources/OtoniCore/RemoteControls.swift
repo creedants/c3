@@ -46,6 +46,17 @@ public enum RemoteKey: String, CaseIterable, Sendable {
     case undo, redo, selectAll, cut, copy, paste, find, switchApp, spotlight, skyfall
     case interrupt, clearScreen, lineStart, lineEnd, address, newTab, reopenTab, reload, save, palette, quickOpen
 
+    public func event(omarchy: Bool) -> InputEvent {
+        guard omarchy else { return event }
+        switch self {
+        case .spotlight: return .key(key: .named(.space), modifiers: [.superKey])
+        case .switchApp: return event // Home intercepts Command-Tab to cycle Hyprland windows.
+        default:
+            guard case .key(let key, let mods) = event else { return event }
+            return .key(key: key, modifiers: mods.map { $0 == .command ? .control : $0 })
+        }
+    }
+
     public var event: InputEvent {
         switch self {
         case .escape: .key(key: .named(.escape), modifiers: [])

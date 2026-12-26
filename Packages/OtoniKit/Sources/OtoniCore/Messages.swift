@@ -226,6 +226,8 @@ public struct HostInfo: Codable, Equatable, Sendable {
     public var supportsDesktopTools: Bool?
     public var supportsWindowFocus: Bool?
     public var supportsAppCycle: Bool?
+    public var keyboardPlatform: String?
+    public var isOmarchy: Bool { keyboardPlatform == "omarchy" }
 
     public init(hostName: String, displays: [DisplayInfo], chatGPTInstalled: Bool, permissions: HostPermissions) {
         self.hostName = hostName
@@ -379,7 +381,7 @@ public struct VoiceStatus: Codable, Equatable, Sendable {
 
 public enum MouseButton: String, Codable, Sendable { case left, right, middle }
 
-public enum Modifier: String, Codable, Sendable, CaseIterable { case command, shift, option, control, function }
+public enum Modifier: String, Codable, Sendable, CaseIterable { case command, shift, option, control, function, superKey }
 
 /// Named keys. Single characters ("a", "1", "/") are passed as `.character`.
 public enum KeyName: Codable, Equatable, Sendable {

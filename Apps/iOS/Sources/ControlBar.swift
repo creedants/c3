@@ -15,7 +15,7 @@ struct ControlBar: View {
     private var connected: Bool { preview || connection.phase == .streaming }
     private var canTalk: Bool { preview || (connected && connection.voice?.available == true) }
     /// Connected to a Mac whose C3 can't take live voice (too old).
-    private var needsUpdate: Bool { !preview && connection.phase == .streaming && connection.voice?.available != true }
+    private var needsUpdate: Bool { !connection.isOmarchy && !preview && connection.phase == .streaming && connection.voice?.available != true }
     private var expanded: Bool { PreviewState.current.expandedVoice || audio.expanded }
     private var working: Bool { connection.skydive?.isWorking == true || PreviewState.current == .working }
 
@@ -277,6 +277,7 @@ private struct StartingRing: View {
 // MARK: - Manual controls
 
 struct RemoteKeyboard: View {
+    let omarchy: Bool
     let send: (InputEvent) -> Void
     @AppStorage("keyProfile") private var profile = KeyProfile.standard
     @AppStorage("pinnedKeys") private var pinned = ""
@@ -314,25 +315,25 @@ struct RemoteKeyboard: View {
                     Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Shortcut row, \(profile.rawValue)")
-                MacTextEntry(draft: $draft, focused: $focused, send: send)
+                MacTextEntry(draft: $draft, focused: $focused, send: send, omarchy: omarchy)
             }
             if draft.utf8.count > 4096 {
                 Text("Send up to 4 KB at a time.").font(.footnote)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(profile.keys(pinned: pinned), id: \.self) { key in
+                    ForEach(profile.keys(pinned: pinned).filter { !omarchy || $0 != .skyfall }, id: \.self) { key in
                         Button {
                             Haptics.tap(.light)
-                            send(key.event)
+                            send(key.event(omarchy: omarchy))
                         } label: {
-                            Text(key.title)
+                            Text(key.title(omarchy: omarchy))
                                 .font(.rounded(.subheadline))
                                 .padding(.horizontal, 10)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .background(Palette.surface, in: RoundedRectangle(cornerRadius: 13))
                         }
-                        .accessibilityLabel(key.accessibleTitle)
+                        .accessibilityLabel(key.accessibleTitle(omarchy: omarchy))
                         .contextMenu {
                             let values = pinned.split(separator: ",").map(String.init)
                             let isPinned = values.contains(key.rawValue)
@@ -360,7 +361,7 @@ struct RemoteKeyboard: View {
 
     private func forward(_ press: KeyPress) -> KeyPress.Result {
         var mods: [OtoniCore.Modifier] = []
-        if press.modifiers.contains(.command) { mods.append(.command) }
+        if press.modifiers.contains(.command) { mods.append(omarchy ? .superKey : .command) }
         if press.modifiers.contains(.control) { mods.append(.control) }
         if press.modifiers.contains(.option) { mods.append(.option) }
         if press.modifiers.contains(.shift) { mods.append(.shift) }
@@ -395,11 +396,12 @@ struct MacTextEntry: View {
     @Binding var draft: String
     var focused: FocusState<Bool>.Binding
     let send: (InputEvent) -> Void
+    var omarchy = false
     var closeEntry: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
-            TextField("Type on Mac", text: $draft)
+            TextField(omarchy ? "Type on Home" : "Type on Mac", text: $draft)
                 .focused(focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -543,6 +545,21 @@ struct FullscreenKeys: View {
 }
 
 extension RemoteKey {
+    func title(omarchy: Bool) -> String {
+        guard omarchy else { return title }
+        switch self {
+        case .switchApp: return "Next"
+        case .spotlight: return "Menu"
+        default: return title.replacingOccurrences(of: "⌘", with: "Ctrl+")
+        }
+    }
+
+    func accessibleTitle(omarchy: Bool) -> String {
+        if omarchy && self == .spotlight { return "Omarchy menu" }
+        if omarchy && self == .switchApp { return "Next window" }
+        return accessibleTitle
+    }
+
     var title: String {
         switch self {
         case .escape: "Esc"
@@ -743,6 +760,7 @@ private struct SwipeRibbon: View {
 /// The lower panel of a horizontally folded Duo. Each tap goes straight to
 /// the focused Mac app without summoning a second software keyboard.
 struct LaptopKeyboard: View {
+    let omarchy: Bool
     let layout: LaptopLayout
     let active: Bool
     let send: (InputEvent) -> Void
@@ -802,7 +820,7 @@ struct LaptopKeyboard: View {
                 modifierKey("Shift", .shift)
                 if symbols {
                     characters(",.")
-                    modifierKey("Opt", .option)
+                    modifierKey(omarchy ? "Alt" : "Opt", .option)
                     special("Del", .forwardDelete)
                     special("Home", .home)
                     special("↑", .up)
@@ -820,7 +838,7 @@ struct LaptopKeyboard: View {
                 .accessibilityLabel(symbols ? "Show letters" : "Show numbers and symbols")
                 special("Esc", .escape)
                 modifierKey("Ctrl", .control)
-                modifierKey("⌘", .command)
+                modifierKey(omarchy ? "Super" : "⌘", omarchy ? .superKey : .command)
                 special("Space", .space)
                     .containerRelativeFrame(.horizontal) { length, _ in length * 0.21 }
                 special("←", .left)
@@ -835,10 +853,10 @@ struct LaptopKeyboard: View {
             if layout == .code {
                 HStack(spacing: 4) {
                     ForEach([RemoteKey.tab, .enter, .undo, .copy, .paste, .save, .find, .palette, .interrupt], id: \.self) { shortcut in
-                        cap(shortcut == .enter ? "Enter" : shortcut.title, function: true) {
+                        cap(shortcut == .enter ? "Enter" : shortcut.title(omarchy: omarchy), function: true) {
                             keys = LaptopKeys()
                             previousSwipe = false
-                            send(shortcut.event)
+                            send(shortcut.event(omarchy: omarchy))
                         }
                         .accessibilityLabel(shortcut.accessibleTitle)
                     }
@@ -866,8 +884,8 @@ struct LaptopKeyboard: View {
             }
             HStack(spacing: 4) {
                 characters("`")
-                modifierKey("Opt", .option)
-                modifierKey("⌘", .command)
+                modifierKey(omarchy ? "Alt" : "Opt", .option)
+                modifierKey(omarchy ? "Super" : "⌘", omarchy ? .superKey : .command)
                 special("Space", .space)
                     .containerRelativeFrame(.horizontal) { length, _ in length * 0.33 }
                 special("←", .left)
@@ -937,7 +955,7 @@ struct LaptopKeyboard: View {
         return cap(title, function: true, accent: selected) {
             keys.toggle(modifier)
         }
-        .accessibilityLabel(modifier.rawValue.capitalized)
+        .accessibilityLabel(omarchy && (modifier == .superKey || modifier == .option) ? title : modifier.rawValue.capitalized)
         .accessibilityValue(selected ? "On for next key" : "Off")
     }
 

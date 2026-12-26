@@ -2,6 +2,17 @@ import XCTest
 import OtoniCore
 
 final class RemoteControlsTests: XCTestCase {
+    func testOmarchyKeyboardPlatform() throws {
+        var info = HostInfo(hostName: "Home", displays: [], chatGPTInstalled: false,
+                            permissions: .init(screenRecording: true, accessibility: true))
+        XCTAssertFalse(info.isOmarchy)
+        info.keyboardPlatform = "omarchy"
+        XCTAssertTrue(try OtoniCoding.decode(HostInfo.self, from: OtoniCoding.encode(info)).isOmarchy)
+        XCTAssertEqual(RemoteKey.spotlight.event(omarchy: true), .key(key: .named(.space), modifiers: [.superKey]))
+        XCTAssertEqual(RemoteKey.copy.event(omarchy: true), .key(key: .character("c"), modifiers: [.control]))
+        for key in RemoteKey.allCases { XCTAssertEqual(key.event(omarchy: false), key.event) }
+    }
+
     func testHeldBackspaceAcceleratesThenDeletesWords() {
         var hold = BackspaceRepeat()
         for index in 0..<12 {
