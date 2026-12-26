@@ -26,6 +26,26 @@ async def cancel(task):
             await task
 
 
+def failure(error):
+    if isinstance(error, BaseExceptionGroup):
+        return ", ".join(failure(child) for child in error.exceptions)
+    trace = error.__traceback__
+    while trace and trace.tb_next:
+        trace = trace.tb_next
+    location = trace.tb_frame.f_code.co_name if trace else "unknown"
+    return f"{type(error).__name__} at {location}"
+
+
+async def incoming(ws):
+    # C3 sends its own encrypted heartbeat every two seconds. Bound idle
+    # sessions even when a sleeping phone disappears without closing TCP.
+    while True:
+        try:
+            yield await asyncio.wait_for(ws.recv(), 18)
+        except ConnectionClosed:
+            return
+
+
 async def session(channel, desktop):
     media = Media(desktop, channel)
     _, _, width, height = desktop.geometry
@@ -51,7 +71,7 @@ async def session(channel, desktop):
 
     async with asyncio.TaskGroup() as tasks:
         try:
-            async for raw in channel.ws:
+            async for raw in incoming(channel.ws):
                 msg = channel.open(raw)
                 if "bye" in msg:
                     break
@@ -67,7 +87,10 @@ async def session(channel, desktop):
                     if kind == "ping":
                         await channel.send(wrap("hostEvent", {"pong": event}))
                     elif screen:
-                        await desktop.input(kind, event)
+                        try:
+                            await desktop.input(kind, event)
+                        except (RuntimeError, OSError, TimeoutError) as exc:
+                            logging.warning("Input command failed (%s)", failure(exc))
                 elif "desktop" in msg:
                     (kind, event), = msg["desktop"]["_0"].items()
                     if kind == "speakers":
@@ -88,6 +111,13 @@ async def session(channel, desktop):
             for task in (screen, sound, follow):
                 if task:
                     task.cancel()
+
+
+def listener(connect, address, port):
+    # The iPhone reads nonempty WebSocket payloads as JSON. Don't send
+    # binary control pings alongside its encrypted application heartbeat.
+    return serve(connect, address, port, compression=None, max_size=131072,
+                 origins=[None], ping_interval=None, close_timeout=2)
 
 
 async def main():
@@ -119,12 +149,11 @@ async def main():
             pass
         except Exception as error:
             # No keys, request contents, window titles or typed text in logs.
-            logging.warning("C3 %s ended (%s)", "session" if desktop else "handshake", type(error).__name__)
+            logging.warning("C3 %s ended (%s)", "session" if desktop else "handshake", failure(error))
 
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-    async with serve(connect, address, 7420, compression=None, max_size=131072,
-                     origins=[None], ping_interval=10, ping_timeout=10, close_timeout=2):
+    async with listener(connect, address, 7420):
         SOCKET.unlink(missing_ok=True)
         async with await asyncio.start_unix_server(
                 lambda r,w: identity.pair(r,w,address), path=SOCKET):

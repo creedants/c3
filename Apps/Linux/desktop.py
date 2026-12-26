@@ -62,15 +62,18 @@ def key_args(key, modifiers):
 
 class Desktop:
     def __init__(self, output):
+        self.set_output(output)
+        self.buttons = {"left": ec.BTN_LEFT, "right": ec.BTN_RIGHT, "middle": ec.BTN_MIDDLE}
+        self.held = set()
+        self.scroll = [0., 0.]
+        self.mouse = None
+
+    def set_output(self, output):
         self.output = output["name"]
         w, h = output["width"], output["height"]
         if output["transform"] % 2:
             w, h = h, w
         self.geometry = (output["x"], output["y"], round(w/output["scale"]), round(h/output["scale"]))
-        self.buttons = {"left": ec.BTN_LEFT, "right": ec.BTN_RIGHT, "middle": ec.BTN_MIDDLE}
-        self.held = set()
-        self.scroll = [0., 0.]
-        self.mouse = None
 
     def start(self):
         self.mouse = UInput({ec.EV_KEY: list(self.buttons.values()),

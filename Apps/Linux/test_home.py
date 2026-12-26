@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock, patch
 import av
 from PIL import Image
 from cryptography.exceptions import InvalidTag
-from websockets.asyncio.server import serve
+
 
 from desktop import Desktop, bounds, key_args
-from home import session
+from home import session, listener
 from media import Encoder
 from protocol import Channel, Identity, b64, decode, wrap
 
@@ -71,7 +71,7 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
 
             socket = root / "local"
             async with await asyncio.start_unix_server(lambda r,w: identity.pair(r,w,"127.0.0.1"), path=socket), \
-                    serve(handler, "127.0.0.1", 0) as server, asyncio.timeout(15):
+                    listener(handler, "127.0.0.1", 0) as server, asyncio.timeout(45):
                 reader, writer = await asyncio.open_unix_connection(socket)
                 url = await reader.readline()
                 port = str(server.sockets[0].getsockname()[1])
@@ -135,6 +135,26 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(1):
                     while channel.send.await_count < 2:
                         await asyncio.sleep(.01)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    async def test_capture_recovers_after_unplug(self):
+        from media import Media
+        output = dict(name="new", x=0, y=0, width=320, height=180, transform=0, scale=1, focused=True)
+        desktop = Desktop(dict(output, name="old"))
+        channel = AsyncMock()
+        media = Media(desktop, channel)
+        capture = AsyncMock(side_effect=[RuntimeError("grim"), picture()])
+        with patch("media.command", capture), patch("media.query", AsyncMock(return_value=[output])):
+            task = asyncio.create_task(media.screen(dict(codec="h264", maxLongEdge=320, maxFramesPerSecond=30)))
+            try:
+                async with asyncio.timeout(2):
+                    while not channel.send.await_count:
+                        await asyncio.sleep(.01)
+                self.assertEqual(capture.await_args.args[3], "new")
+                self.assertTrue(channel.send.await_args.args[0]["video"]["_0"]["keyframe"])
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):

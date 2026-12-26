@@ -1,5 +1,6 @@
 import asyncio
 import io
+import logging
 import re
 import time
 from fractions import Fraction
@@ -7,7 +8,7 @@ from fractions import Fraction
 import av
 from PIL import Image
 
-from desktop import command
+from desktop import command, query
 from protocol import b64, wrap
 
 
@@ -80,10 +81,31 @@ class Media:
         else:
             quality = min(90, max(20, int(request["jpegQuality"]*100)))
             args += ["-t", "jpeg", "-q", str(quality)]
+        failures = 0
         while True:
             await asyncio.wait_for(self.video_credit.put(None), 12)
             start = time.monotonic()
-            raw = await command(*args, "-")
+            try:
+                raw = await command(*args, "-")
+                failures = 0
+            except (RuntimeError, TimeoutError, OSError):
+                # No frame went out, so don't wait for an ACK for this slot.
+                self.ack(self.video_credit)
+                failures += 1
+                if failures > 5:
+                    raise
+                logging.warning("Retrying desktop capture (%d)", failures)
+                await asyncio.sleep(0.2 * failures)
+                monitors = await query("monitors")
+                output = next((m for m in monitors if m["name"] == self.desktop.output), None)
+                if not output:
+                    output = next((m for m in monitors if m["focused"]), None)
+                if output:
+                    self.desktop.set_output(output)
+                    args[3] = self.desktop.output
+                    args[5] = str(min(1, edge / max(self.desktop.geometry[2:])))
+                self.keyframe = True
+                continue
             if h264:
                 force, self.keyframe = self.keyframe, False
                 message = await asyncio.to_thread(encoder.encode, raw, force)
