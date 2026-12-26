@@ -59,7 +59,7 @@ final class InputInjector {
     private var switchRelease: DispatchWorkItem?
     private var switchFinished: (() -> Void)?
 
-    func cycleApp(sameApp: Bool, finished: @escaping () -> Void) {
+    func cycleApp(sameApp: Bool, scrub: Int? = nil, finished: @escaping () -> Void) {
         queue.async { [self] in
             guard AXIsProcessTrusted(), buttonsDown.isEmpty else {
                 DispatchQueue.main.async { finished() }
@@ -71,15 +71,22 @@ final class InputInjector {
                 DispatchQueue.main.async { finished() }
                 return
             }
+            if scrub == 0 {
+                finishSwitch()
+                return
+            }
             if switchRelease == nil {
                 commandKey(down: true)
             }
             switchRelease?.cancel()
             switchFinished = finished
-            press(.named(.tab), [.command])
+            let steps = min(10, max(-10, scrub ?? 1))
+            for _ in 0..<abs(steps) {
+                press(.named(.tab), steps < 0 ? [.command, .shift] : [.command])
+            }
             let release = DispatchWorkItem { [weak self] in self?.finishSwitch() }
             switchRelease = release
-            queue.asyncAfter(deadline: .now() + .milliseconds(550), execute: release)
+            queue.asyncAfter(deadline: .now() + .milliseconds(scrub == nil ? 550 : 2000), execute: release)
         }
     }
 

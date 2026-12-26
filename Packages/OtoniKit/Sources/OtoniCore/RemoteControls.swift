@@ -217,6 +217,20 @@ public enum DesktopGesture: Equatable {
     }
 }
 
+public enum SessionControls {
+    public static func workspace(_ slot: Int) -> InputEvent? {
+        guard (1...10).contains(slot) else { return nil }
+        return .key(key: .character(String(slot % 10)), modifiers: [.superKey])
+    }
+
+    // Never let a line break, tab or control character submit or redirect input.
+    public static func passwordEvent(_ text: String) -> InputEvent? {
+        guard !text.isEmpty, text.utf8.count <= 4096,
+              text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        return .text(text, method: .type, submit: false)
+    }
+}
+
 public enum DockShortcuts {
     public static func keys(_ value: String) -> [RemoteKey] {
         var seen = Set<RemoteKey>()

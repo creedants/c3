@@ -132,6 +132,9 @@ public enum SessionMessage: Codable, Equatable, Sendable {
 
 /// Only sent after the authenticated host advertises desktop tools.
 public enum DesktopMessage: Codable, Equatable, Sendable {
+    case scrubApps(steps: Int, focus: UUID?)
+    case workspaceMap(Bool)
+    case workspaceAction(slot: Int, window: String?, move: Bool)
     case speakers(Bool)
     case samples(Data)
     case played
@@ -215,6 +218,12 @@ public struct GlanceFrame: Codable, Equatable, Sendable {
     }
 }
 
+public struct WorkspaceWindow: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var slot: Int
+    public var app: String
+}
+
 public struct HostInfo: Codable, Equatable, Sendable {
     public var hostName: String
     public var displays: [DisplayInfo]
@@ -227,6 +236,11 @@ public struct HostInfo: Codable, Equatable, Sendable {
     public var supportsWindowFocus: Bool?
     public var supportsAppCycle: Bool?
     public var keyboardPlatform: String?
+    public var supportsAppScrub: Bool?
+    public var supportsWorkspaceMap: Bool?
+    public var workspaceWindows: [WorkspaceWindow]?
+    public var activeSlot: Int?
+    public var slotWindows: [Int]?
     public var isOmarchy: Bool { keyboardPlatform == "omarchy" }
 
     public init(hostName: String, displays: [DisplayInfo], chatGPTInstalled: Bool, permissions: HostPermissions) {

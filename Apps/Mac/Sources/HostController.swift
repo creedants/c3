@@ -383,6 +383,7 @@ final class HostController: ObservableObject {
         info.supportsDesktopTools = true
         info.supportsWindowFocus = true
         info.supportsAppCycle = true
+        info.supportsAppScrub = true
         return info
     }
 

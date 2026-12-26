@@ -107,6 +107,15 @@ final class HostConnection: ObservableObject {
     @Published private(set) var focusedWindow: CGRect?
     private var windowToken: UUID?
 
+    func scrubApps(steps: Int, focus: Bool) {
+        guard hostInfo?.supportsAppScrub == true else { return }
+        if steps != 0 {
+            windowToken = focus ? UUID() : nil
+            focusedWindow = nil
+        }
+        desktop(.scrubApps(steps: steps, focus: windowToken))
+    }
+
     func cycleApp(focus: Bool, sameApp: Bool = false) {
         guard phase == .streaming, !switchingDisplay, skydive?.isWorking != true else { return }
         guard hostInfo?.supportsAppCycle == true else {

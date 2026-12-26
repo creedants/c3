@@ -150,6 +150,12 @@ struct FullscreenView: View {
         }) {
             optionsSheet
         }
+        .sheet(isPresented: $showingMap) {
+            WorkspaceBrowser(connection: connection)
+        }
+        .sheet(isPresented: $showingPassword) {
+            RemotePasswordSheet(connection: connection)
+        }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onChange(of: keyboardFocused) { _, focused in
@@ -224,6 +230,10 @@ struct FullscreenView: View {
                 }
                 Menu {
                     desktopOptions
+                    Button("Password…", systemImage: "key") {
+                        releaseDrag()
+                        showingPassword = true
+                    }.disabled(!canType || preview)
                     Toggle("Swipe typing", isOn: $swipeTyping)
                     Picker("Keyboard layout", selection: $layout) {
                         ForEach(LaptopLayout.allCases, id: \.self) { option in
@@ -259,7 +269,7 @@ struct FullscreenView: View {
                 if trackpad || deckPad {
                     tool("scope", "Precision mode", active: precision) { precision.toggle() }
                 }
-                Spacer(minLength: 0)
+                deckShortcuts
                 if working { StopButton(connection: connection, compact: true) }
                 if connection.voice?.available == true {
                     tool(audio.expanded ? "mic.fill" : "mic", audio.expanded ? "Mute" : "Talk",
@@ -285,6 +295,57 @@ struct FullscreenView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color(white: 0.075))
+    }
+
+    private func selectSpace(_ slot: Int) {
+        guard omarchy, canType, !pointer.dragging, let event = SessionControls.workspace(slot) else { return }
+        connection.clearWindow()
+        dockControl = false
+        if connection.hostInfo?.supportsWorkspaceMap == true {
+            connection.desktop(.workspaceAction(slot: slot, window: nil, move: false))
+        } else { sendKey(event) }
+        Haptics.tap(.light)
+    }
+
+    private var deckShortcuts: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                if omarchy {
+                    ForEach(1...10, id: \.self) { slot in
+                        spaceButton(slot)
+                    }
+                }
+                ForEach([RemoteKey.copy, .paste, .undo, .spotlight], id: \.self) { key in
+                    Button { sendShortcut(key) } label: {
+                        Text(key.title(omarchy: omarchy)).font(.system(size: 13, weight: .medium))
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(key.accessibleTitle(omarchy: omarchy))
+                }
+            }
+        }
+        .frame(height: 44)
+        .buttonStyle(.plain)
+        .disabled(!canType || pointer.dragging)
+    }
+
+    private func spaceButton(_ slot: Int) -> some View {
+        let selected = connection.hostInfo?.activeSlot == slot
+        let counts = connection.hostInfo?.slotWindows ?? []
+        let count = counts.count == 10 ? counts[slot - 1] : 0
+        return Button { selectSpace(slot) } label: {
+            Text(String(slot)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(selected ? Color.black : Color.white)
+                .frame(width: 40, height: 36)
+                .background(selected ? Palette.mint : Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
+                .overlay(alignment: .bottom) {
+                    if count > 0 { Circle().fill(selected ? Color.black : Palette.mint).frame(width: 4, height: 4).padding(.bottom, 3) }
+                }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Workspace \(slot)")
+        .accessibilityValue(counts.count == 10 ? "\(count) windows" : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func deckTrackpad(large: Bool) -> some View {
@@ -332,13 +393,30 @@ struct FullscreenView: View {
         connection.send(event)
     }
 
-    @AppStorage("fullscreenDockKeys") private var dockKeys = "escape,tab,enter"
+    @AppStorage("fullscreenDockKeys") private var macDock = "escape,tab,enter"
+    @AppStorage("omarchyDockKeys") private var homeDock = "escape,tab,enter"
+    private var dockKeys: String {
+        get { omarchy ? homeDock : macDock }
+        nonmutating set { if omarchy { homeDock = newValue } else { macDock = newValue } }
+    }
     @AppStorage("fullscreenFill") private var fill = false
+    @State private var showingMap = false
+    @State private var showingPassword = false
     @State private var showingOptions = false
     @State private var optionsStatus = ""
     @State private var afterOptions: (() -> Void)?
     @State private var dockControl = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func desktopOnly() {
+        guard division == nil else { return }
+        releaseDrag()
+        keyboardFocused = false
+        typing = false
+        flatKeyboard = false
+        dockControl = false
+        collapsed = true
+    }
 
     private func openKeyboard() {
         guard canType else { return }
@@ -391,6 +469,17 @@ struct FullscreenView: View {
                 get: { windowMode }, set: { if $0 != windowMode { toggleWindowMode() } }
             ))
         }
+        if connection.hostInfo?.supportsWorkspaceMap == true {
+            Button("Workspaces and windows", systemImage: "square.grid.2x2") {
+                releaseDrag()
+                if showingOptions { closeOptions { showingMap = true } } else { showingMap = true }
+            }.disabled(!canType)
+        }
+        if division == nil {
+            Button("Desktop Only", systemImage: "rectangle.expand.vertical") {
+                if showingOptions { closeOptions { desktopOnly() } } else { desktopOnly() }
+            }
+        }
         if toolsAvailable {
             Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio", systemImage: "speaker.wave.2", action: toggleSound)
             if !omarchy { Toggle("Follow text field", isOn: $followField) }
@@ -436,15 +525,62 @@ struct FullscreenView: View {
         connection.cycleApp(focus: windowMode, sameApp: sameApp)
     }
 
-    private var switchAppButton: some View {
-        Button { switchApp() } label: {
-            Text(omarchy ? "Next" : "⌘Tab").font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white).frame(width: 48, height: 44).contentShape(Rectangle())
+    @State private var sliderStep = 0
+    @State private var initialSpace: Int?
+    @State private var sliding = false
+    @GestureState private var touchingSwitcher = false
+
+    private var previewSpace: Int? {
+        initialSpace.map { min(10, max(1, $0 + sliderStep)) }
+    }
+
+    private func finishSlide(commit: Bool) {
+        guard sliding else { return }
+        if let slot = previewSpace {
+            if commit && slot != initialSpace { selectSpace(slot) }
+        } else {
+            connection.scrubApps(steps: 0, focus: windowMode)
         }
-        .buttonStyle(.plain)
-        .disabled(!canType || pointer.dragging)
-        .accessibilityLabel(omarchy ? "Next window" : "Command Tab, switch app")
-        .accessibilityHint("Tap repeatedly to cycle through apps, then pause to select.")
+        initialSpace = nil
+        sliderStep = 0
+        sliding = false
+    }
+
+    private var switchAppButton: some View {
+        let label = previewSpace.map { "WS " + String($0) } ?? (omarchy ? "Next" : "⌘Tab")
+        return Text(label).font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(sliding ? Palette.mint : Color.white)
+            .frame(width: 48, height: 44).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($touchingSwitcher) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard canType, !pointer.dragging, !preview else { return }
+                    let dx = value.translation.width
+                    guard sliding || (abs(dx) >= 16 && abs(dx) > abs(value.translation.height)) else { return }
+                    if !sliding {
+                        if omarchy {
+                            guard let slot = connection.hostInfo?.activeSlot else { return }
+                            initialSpace = slot
+                        } else if connection.hostInfo?.supportsAppScrub != true { return }
+                        sliding = true
+                        dockControl = false
+                    }
+                    let step = Int((dx / 32).rounded())
+                    guard step != sliderStep else { return }
+                    if !omarchy { connection.scrubApps(steps: step - sliderStep, focus: windowMode) }
+                    sliderStep = step
+                    Haptics.tap(.light)
+                }
+                .onEnded { value in
+                    if sliding { finishSlide(commit: true) }
+                    else if abs(value.translation.width) < 16 && abs(value.translation.height) < 16 { switchApp() }
+                })
+            .onChange(of: touchingSwitcher) { _, down in if !down { finishSlide(commit: false) } }
+            .onDisappear { finishSlide(commit: false) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { switchApp() }
+            .accessibilityLabel(omarchy ? "Next window" : "Command Tab, switch app")
+            .accessibilityHint(omarchy ? "Slide horizontally to choose a workspace." : "Slide horizontally to choose an app.")
     }
 
     private var shortcutStrip: some View {
@@ -477,6 +613,7 @@ struct FullscreenView: View {
                 if collapsed {
                     island {
                         soundControls
+                        dockButton("keyboard", "Show keyboard", action: openKeyboard).disabled(!canType)
                         dockButton("chevron.up", "Show dock") { collapsed = false }
                     }
                 } else {
@@ -620,6 +757,9 @@ struct FullscreenView: View {
                     }
                 }
                 Section("Controls") {
+                    Button("Password…", systemImage: "key") {
+                        closeOptions { showingPassword = true }
+                    }.disabled(!canType || preview)
                     if omarchy {
                         Button("Omarchy menu", systemImage: "square.grid.2x2") {
                             closeOptions { sendShortcut(.spotlight) }
@@ -768,5 +908,140 @@ extension GeometryProxy {
         }
         #endif
         return nil
+    }
+}
+
+private struct RemotePasswordSheet: View {
+    @ObservedObject var connection: HostConnection
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var secret = ""
+    @State private var attempt: Int?
+    @State private var hostID: String?
+    @FocusState private var focused: Bool
+
+    private var ready: Bool {
+        phase == .active && connection.phase == .streaming && !connection.switchingDisplay &&
+        connection.attempt == attempt && connection.host.id == hostID &&
+        connection.skydive?.isWorking != true && connection.hostInfo?.permissions.accessibility == true
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("Password", text: $secret)
+                        .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused)
+                    PasteButton(payloadType: String.self) { strings in
+                        if ready, let value = strings.first { secret = value }
+                    }
+                } header: {
+                    Text("Destination · " + connection.host.name)
+                } footer: {
+                    Text("Check the remote password field first. C3 cannot verify the app or site. It types into the focused field without pressing Return.")
+                }
+                Button("Type password on " + connection.host.name) {
+                    guard ready, let event = SessionControls.passwordEvent(secret) else { return }
+                    secret = ""
+                    connection.send(event)
+                    dismiss()
+                }
+                .disabled(!ready || SessionControls.passwordEvent(secret) == nil)
+            }
+            .navigationTitle("Password")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { secret = ""; dismiss() }
+                }
+            }
+        }
+        .onAppear {
+            attempt = connection.attempt
+            hostID = connection.host.id
+            focused = true
+        }
+        .onChange(of: connection.phase) { _, value in
+            if value != .streaming { secret = ""; dismiss() }
+        }
+        .onChange(of: phase) { _, value in
+            if value == .background { secret = ""; dismiss() }
+        }
+        .onDisappear { secret = "" }
+    }
+}
+
+private struct WorkspaceBrowser: View {
+    @ObservedObject var connection: HostConnection
+    @Environment(\.dismiss) private var dismiss
+
+    private func go(_ slot: Int, window: String? = nil, move: Bool = false) {
+        guard connection.phase == .streaming, connection.hostInfo?.supportsWorkspaceMap == true else { return }
+        connection.clearWindow()
+        connection.desktop(.workspaceAction(slot: slot, window: window, move: move))
+        if !move { dismiss() }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 12)], spacing: 12) {
+                    ForEach(1...10, id: \.self) { slot in
+                        tile(slot)
+                    }
+                }.padding()
+            }
+            .navigationTitle("Workspaces")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(Palette.mint)
+        .onAppear { connection.desktop(.workspaceMap(true)) }
+        .onDisappear { connection.desktop(.workspaceMap(false)) }
+    }
+
+    private func tile(_ slot: Int) -> some View {
+        let selected = connection.hostInfo?.activeSlot == slot
+        let windows = connection.hostInfo?.workspaceWindows?.filter { $0.slot == slot }
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { go(slot) } label: {
+                HStack {
+                    Text("Workspace \(slot)").font(.headline)
+                    Spacer()
+                    Image(systemName: selected ? "checkmark.circle.fill" : "arrow.up.right")
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.foregroundStyle(selected ? Palette.mint : Color.white)
+            if let windows {
+                if windows.isEmpty { Text("Empty").foregroundStyle(.secondary).frame(height: 44) }
+                ForEach(windows) { window in
+                    HStack {
+                        Button { go(slot, window: window.id) } label: {
+                            Text(window.app).lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }.foregroundStyle(.white)
+                        Menu {
+                            ForEach((1...10).filter { $0 != slot }, id: \.self) { target in
+                                Button("Move to \(target)") { go(target, window: window.id, move: true) }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.right.square").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Move " + window.app)
+                    }
+                }
+            } else {
+                ProgressView().frame(height: 44)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(selected ? Palette.mint.opacity(0.12) : Color.white.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(selected ? Palette.mint : .clear))
     }
 }

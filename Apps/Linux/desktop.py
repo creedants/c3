@@ -3,6 +3,7 @@ import asyncio
 import json
 import math
 import re
+import secrets
 
 from evdev import UInput, ecodes as ec
 
@@ -67,6 +68,7 @@ class Desktop:
         self.held = set()
         self.scroll = [0., 0.]
         self.mouse = None
+        self.window_ids = {}
 
     def set_output(self, output):
         self.output = output["name"]
@@ -94,6 +96,63 @@ class Desktop:
         if not (0 <= event["x"] <= 1 and 0 <= event["y"] <= 1):
             raise ValueError("Invalid pointer")
         return x + min(w-1, int(event["x"]*w)), y + min(h-1, int(event["y"]*h))
+
+    async def workspace_status(self, include_apps=False):
+        monitors, spaces = await asyncio.gather(query("monitors"), query("workspaces"))
+        output = next((m for m in monitors if m["name"] == self.output), None)
+        if not output or not output["focused"]:
+            return {}
+        active = output["activeWorkspace"]["id"]
+        if active < 1:
+            return {}
+        # Omarchy allocates a block of ten workspaces to each monitor.
+        base = (active - 1) // 10 * 10
+        counts = [0] * 10
+        for space in spaces:
+            index = space["id"] - base - 1
+            if space["monitor"] == self.output and 0 <= index < 10:
+                counts[index] = space["windows"]
+        status = dict(activeSlot=active-base, slotWindows=counts)
+        if include_apps:
+            apps, ids = [], {}
+            for w in await query("clients"):
+                slot = w["workspace"]["id"] - base
+                address = w["address"]
+                if (not w["mapped"] or w["hidden"] or not 1 <= slot <= 10
+                        or w["monitor"] != output["id"] or not re.fullmatch("0x[0-9a-fA-F]+", address)):
+                    continue
+                # Never transmit a Hyprland address, document title or process ID.
+                key = (address, w["pid"], w["class"], base)
+                token = self.window_ids.get(key) or secrets.token_hex(16)
+                ids[key] = token
+                apps.append(dict(id=token, slot=slot, app=w["class"][:80] or "Window"))
+                if len(apps) >= 256:
+                    break
+            self.window_ids = ids
+            status["workspaceWindows"] = apps
+        return status
+
+    async def workspace_action(self, event):
+        slot, token = event.get("slot"), event.get("window")
+        if type(slot) is not int or not 1 <= slot <= 10:
+            return False
+        if token is None:
+            if event.get("move") or not await self.workspace_status():
+                return False
+            await command("wtype", "-M", "logo", "-k", str(slot % 10))
+            return True
+        # Refresh the membership before acting so a closed window cannot be targeted.
+        status = await self.workspace_status(True)
+        if not status.get("workspaceWindows"):
+            return False
+        for (address, _, _, base), current in self.window_ids.items():
+            if current == token:
+                if event.get("move"):
+                    await dispatch(f'window.move({{workspace="{base+slot}",follow=false,window="address:{address}"}})')
+                else:
+                    await dispatch(f'focus({{window="address:{address}"}})')
+                return True
+        return False
 
     async def windows(self):
         workspace = (await query("activeworkspace"))["id"]

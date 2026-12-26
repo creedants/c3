@@ -20,6 +20,16 @@ C3 is an independent fork by **Marcus Gibson**, based on [Otoni](https://github.
 
 [Install C3 Home](Apps/Linux/README.md) on Hyprland, run `c3-home pair` and scan the private QR from the C3 computer menu. Home and the Mac can stay paired side by side over Tailscale.
 
+### Fullscreen shortcuts
+
+Tap the switch button to cycle windows. Drag it sideways to choose a workspace on Home or browse apps on an updated Mac. Lift to select. The Mac releases Command after two seconds without movement as a safety fallback. The Duo keyboard toolbar scrolls horizontally. Mac and Omarchy keep separate shortcut pins.
+
+On Home, open **Workspaces and windows** to focus an app or move it from its row menu. Only the open map requests application names. Choose **Desktop Only** when unfolded to hide the lower panel and collapse the dock.
+
+**Password** opens a masked iOS field. Focus the intended remote password input first and verify the destination. C3 types the chosen text without Return into whichever field has focus. It cannot verify the remote site or guarantee that an app will accept simulated typing. Use the iOS password picker when available. Manual paste reads your existing clipboard only on request.
+
+These controls were inspired by [MiniBook](https://github.com/sreejithraman/MiniBook) by Sreejith Raman and its contributors, based on Marionette by Turing Software. C3 implements them independently over its existing connection.
+
 ## Use Safari on your iPhone
 
 This experimental browser client skips the iOS build. You still need the C3 Mac host. On the Mac, install macOS 26+, Xcode 26+ and Node.js 24+. Install [Tailscale](https://tailscale.com/docs/reference/tailscale-cli/serve) on both devices. Connect both devices to the same tailnet. Reserve HTTPS port 8443 on this Mac for C3.

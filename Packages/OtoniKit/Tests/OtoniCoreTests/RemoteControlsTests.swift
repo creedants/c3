@@ -2,6 +2,19 @@ import XCTest
 import OtoniCore
 
 final class RemoteControlsTests: XCTestCase {
+    func testSessionShortcuts() throws {
+        XCTAssertNil(SessionControls.workspace(11))
+        XCTAssertEqual(SessionControls.workspace(10), .key(key: .character("0"), modifiers: [.superKey]))
+        for text in ["", "line\n", "a\tb", "a\u{2028}b", String(repeating: "a", count: 4097)] {
+            XCTAssertNil(SessionControls.passwordEvent(text))
+        }
+        XCTAssertEqual(SessionControls.passwordEvent("test"), .text("test", method: .type, submit: false))
+        for step in [-1, 0, 1] {
+            let msg = DesktopMessage.scrubApps(steps: step, focus: UUID())
+            XCTAssertEqual(try OtoniCoding.decode(DesktopMessage.self, from: OtoniCoding.encode(msg)), msg)
+        }
+    }
+
     func testOmarchyKeyboardPlatform() throws {
         var info = HostInfo(hostName: "Home", displays: [], chatGPTInstalled: false,
                             permissions: .init(screenRecording: true, accessibility: true))

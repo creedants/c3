@@ -280,7 +280,12 @@ struct RemoteKeyboard: View {
     let omarchy: Bool
     let send: (InputEvent) -> Void
     @AppStorage("keyProfile") private var profile = KeyProfile.standard
-    @AppStorage("pinnedKeys") private var pinned = ""
+    @AppStorage("pinnedKeys") private var macPins = ""
+    @AppStorage("omarchyPinnedKeys") private var homePins = ""
+    private var pinned: String {
+        get { omarchy ? homePins : macPins }
+        nonmutating set { if omarchy { homePins = newValue } else { macPins = newValue } }
+    }
     @State private var draft = ""
     @FocusState private var focused: Bool
     @FocusState private var forwarding: Bool

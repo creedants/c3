@@ -49,13 +49,30 @@ async def incoming(ws):
 async def session(channel, desktop):
     media = Media(desktop, channel)
     _, _, width, height = desktop.geometry
-    info = dict(hostName="Home", keyboardPlatform="omarchy", chatGPTInstalled=False, supportsDesktopTools=True,
+    info = dict(hostName="Home", keyboardPlatform="omarchy", supportsWorkspaceMap=True, chatGPTInstalled=False, supportsDesktopTools=True,
                 supportsWindowFocus=True, supportsAppCycle=True,
                 permissions=dict(screenRecording=True, accessibility=True),
                 displays=[dict(id=1, name=desktop.output, widthPoints=width,
                                heightPoints=height, isMain=True)])
     await channel.send(wrap("hostInfo", info))
-    screen = sound = follow = None
+    screen = sound = follow = spaces = None
+
+    include_apps = False
+    refresh = asyncio.Event()
+
+    async def track_spaces():
+        last = {}
+        while True:
+            try:
+                refresh.clear()
+                status = await desktop.workspace_status(include_apps)
+            except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
+                status = {}
+            if status != last:
+                await channel.send(wrap("hostInfo", info | status))
+                last = status
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(refresh.wait(), 1)
 
     async def watch(token, win):
         previous = False
@@ -77,6 +94,8 @@ async def session(channel, desktop):
                     break
                 if "startGlance" in msg:
                     await cancel(screen)
+                    if spaces is None:
+                        spaces = tasks.create_task(track_spaces())
                     screen = tasks.create_task(media.screen(msg["startGlance"]["_0"]))
                 elif "requestKeyframe" in msg:
                     media.keyframe = True
@@ -93,7 +112,18 @@ async def session(channel, desktop):
                             logging.warning("Input command failed (%s)", failure(exc))
                 elif "desktop" in msg:
                     (kind, event), = msg["desktop"]["_0"].items()
-                    if kind == "speakers":
+                    if kind == "workspaceMap":
+                        include_apps = event["_0"] is True
+                        refresh.set()
+                    elif kind == "workspaceAction" and screen:
+                        try:
+                            ok = await desktop.workspace_action(event)
+                        except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
+                            ok = False
+                        if not ok:
+                            await channel.send(wrap("desktop", wrap("unavailable", "Workspace or window unavailable.")))
+                        refresh.set()
+                    elif kind == "speakers":
                         await cancel(sound)
                         sound = tasks.create_task(media.audio()) if event["_0"] else None
                     elif kind == "played":
@@ -108,7 +138,7 @@ async def session(channel, desktop):
                     elif kind == "extend":
                         await channel.send(wrap("desktop", wrap("unavailable", "Home shares its current display.")))
         finally:
-            for task in (screen, sound, follow):
+            for task in (screen, sound, follow, spaces):
                 if task:
                     task.cancel()
 

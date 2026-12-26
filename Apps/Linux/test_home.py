@@ -55,6 +55,7 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
 
     async def test_interop(self):
         desktop = Desktop(dict(name="fixture", x=0, y=0, width=320, height=180, transform=0, scale=1))
+        desktop.workspace_status = AsyncMock(return_value={})
         desktop.input = AsyncMock()
         replay = asyncio.Event()
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,3 +162,24 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
+
+    async def test_workspace_map(self):
+        desktop = Desktop(dict(name="second", x=0, y=0, width=800, height=600, transform=0, scale=1))
+        windows = [dict(address="0xabc", pid=1, mapped=True, hidden=False, monitor=2,
+                        workspace=dict(id=14), title="private", **{"class":"Editor"})]
+        async def fixture(name):
+            return {"monitors":[dict(name="second", id=2, focused=True, activeWorkspace=dict(id=14))],
+                    "workspaces":[dict(id=14, monitor="second", windows=1),
+                                  dict(id=-1, monitor="second", windows=3)], "clients":windows}[name]
+        with patch("desktop.query", fixture), patch("desktop.dispatch", AsyncMock()) as dispatch:
+            status = await desktop.workspace_status()
+            self.assertEqual(status, dict(activeSlot=4, slotWindows=[0,0,0,1,0,0,0,0,0,0]))
+            row, = (await desktop.workspace_status(True))["workspaceWindows"]
+            self.assertEqual(set(row), {"id", "app", "slot"})
+            self.assertEqual(row["app"], "Editor")
+            event = dict(slot=6, window=row["id"], move=True)
+            self.assertFalse(await desktop.workspace_action(dict(event, slot=11)))
+            self.assertTrue(await desktop.workspace_action(event))
+            dispatch.assert_awaited_once_with('window.move({workspace="16",follow=false,window="address:0xabc"})')
+            windows.clear()
+            self.assertFalse(await desktop.workspace_action(event))

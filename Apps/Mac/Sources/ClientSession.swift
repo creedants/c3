@@ -357,6 +357,16 @@ private extension ClientSession {
             Task { @MainActor in await source.start() }
         case .played:
             if let sound { sound.outstanding = max(0, sound.outstanding - 1) }
+        case .scrubApps(let steps, let token):
+            if steps != 0 {
+                windowWatch?.cancel()
+                pendingAppFocus = token
+            }
+            injector.cycleApp(sameApp: false, scrub: steps) { [weak self] in
+                guard let self, let token, self.pendingAppFocus == token else { return }
+                self.pendingAppFocus = nil
+                self.watchWindow(token: token, at: nil)
+            }
         case .cycleApp(let token, let sameApp):
             windowWatch?.cancel()
             pendingAppFocus = token
