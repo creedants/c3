@@ -1,0 +1,19 @@
+[Unit]
+Description=C3 Home for Hyprland over Tailscale
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/c3-home serve
+WorkingDirectory=%h/.local/opt/c3-home
+Environment=PATH=/usr/bin:/bin
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=6s
+
+[Install]
+WantedBy=graphical-session.target

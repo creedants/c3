@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+app="$HOME/.local/opt/c3-home"
+exec "$app/.venv/bin/python" -I -c 'import sys,runpy; sys.path.insert(0,sys.argv[1]); del sys.argv[1]; runpy.run_module("home",run_name="__main__")' "$app" "$@"

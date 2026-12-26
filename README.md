@@ -4,7 +4,7 @@
 
 # C3
 
-**Control your Mac from your iPhone or iPad.**
+**Control your Mac or Omarchy desktop from your iPhone or iPad.**
 
 Use a trackpad, type, switch displays or talk to Skydive while you watch your Mac’s screen.
 
@@ -15,6 +15,10 @@ Use a trackpad, type, switch displays or talk to Skydive while you watch your Ma
 C3 is an independent fork by **Marcus Gibson**, based on [Otoni](https://github.com/ayush-goyal/otoni) by **Ayush Goyal and the Otoni contributors**. The original MIT copyright notice and Git history are preserved.
 
 **[C3 Phone](Apps/Phone/README.md)** is a separate experimental iPhone voice-control target based on Skydive iOS, distributed under Apache 2.0. Its local VPN can disconnect Tailscale.
+
+## Use the native app with Omarchy
+
+[Install C3 Home](Apps/Linux/README.md) on Hyprland, run `c3-home pair` and scan the private QR from the C3 computer menu. Home and the Mac can stay paired side by side over Tailscale.
 
 ## Use Safari on your iPhone
 
