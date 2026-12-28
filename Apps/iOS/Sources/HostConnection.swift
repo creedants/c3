@@ -52,8 +52,11 @@ final class HostConnection: ObservableObject {
     private var lastPong = DispatchTime.now()
     private var deadline: Task<Void, Never>?
     private var retry: Task<Void, Never>?
+    private var probe: Task<Void, Never>?
+    private var probeStamp: Double?
     private var policy = SessionPolicy()
     private var recovering = false
+    private var hasStreamed = false
     private var startedAt = DispatchTime.now()
     private var authenticatedAt = DispatchTime.now()
     @Published private(set) var firstFrameMs: Int?
@@ -174,11 +177,39 @@ final class HostConnection: ObservableObject {
     }
 
     func connect() {
+        hasStreamed = false
         recovering = false
         policy.recovered()
         retryNumber = 0
         allowAutomaticConnect = true
         beginAttempt()
+    }
+
+    // Check the current control path before interrupting video or live voice.
+    // Only the matching echo counts, never an older heartbeat still in flight.
+    func checkPath() {
+        guard allowAutomaticConnect, host.pendingInviteId == nil,
+              UIApplication.shared.applicationState == .active else { return }
+        switch phase {
+        case .connecting, .failed:
+            beginAttempt()
+        case .streaming, .negotiating:
+            guard secure != nil, probe == nil else { return }
+            let stamp = Date().timeIntervalSince1970
+            probeStamp = stamp
+            lastPong = .now()
+            let token = attempt
+            probe = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled, let self, token == attempt else { return }
+                probe = nil
+                probeStamp = nil
+                guard UIApplication.shared.applicationState == .active else { return }
+                transportLost("Network changed. Reconnecting…")
+            }
+            send(.ping(sentAt: stamp))
+        case .idle, .authenticating: break
+        }
     }
 
     private func beginAttempt() {
@@ -223,7 +254,7 @@ final class HostConnection: ObservableObject {
         // Recreate waiting sockets as Wi-Fi or the VPN comes up after foregrounding.
         // Keep the original deadline for one-time invites and established sessions.
         let initial = host.pendingInviteId == nil && !recovering
-        let timeout: Double = initial && retryNumber < 2 ? 4 : 7
+        let timeout: Double = recovering && retryNumber == 1 ? 2.5 : (initial && retryNumber < 2 ? 4 : 7)
         after(timeout) { $0.transportLost("Can't reach Mac. Wake it and check C3 and the network.") }
         let total = routes.count
         var failures = 0
@@ -259,7 +290,7 @@ final class HostConnection: ObservableObject {
     }
 
     private static func label(for address: String) -> String {
-        if address.hasSuffix(".ts.net") { return "Tailscale" }
+        if address.lowercased().hasPrefix("fd7a:115c:a1e0:") || address.lowercased().hasSuffix(".ts.net") { return "Tailscale" }
         let p = address.split(separator: ".").compactMap { Int($0) }
         if p.count == 4, p[0] == 100, (64...127).contains(p[1]) { return "Tailscale" }
         return "Wi-Fi"
@@ -315,11 +346,13 @@ final class HostConnection: ObservableObject {
         let canRetry = (established || starting) && host.pendingInviteId == nil
         if host.pendingInviteId != nil { allowAutomaticConnect = false }
         teardown()
-        guard canRetry, allowAutomaticConnect, let delay = policy.retryDelay() else {
+        guard canRetry, allowAutomaticConnect, let delay = policy.retryDelay() ?? (hasStreamed ? 15.0 : nil) else {
             retryNumber = 0
             phase = .failed(reason)
             return
         }
+        // Established sessions keep a low-frequency foreground retry after
+        // the fast burst. A path update can wake this wait immediately.
         recovering = established
         retryNumber = policy.retries
         phase = .connecting
@@ -352,6 +385,9 @@ final class HostConnection: ObservableObject {
         displayProbe = nil
         jpegBusy = false
         latestJPEG = nil
+        probe?.cancel()
+        probe = nil
+        probeStamp = nil
         pingTimer?.invalidate()
         pingTimer = nil
         voiceLive = false
@@ -572,6 +608,7 @@ final class HostConnection: ObservableObject {
         if firstFrameMs == nil {
             firstFrameMs = Int((DispatchTime.now().uptimeNanoseconds - startedAt.uptimeNanoseconds) / 1_000_000)
         }
+        hasStreamed = true
         phase = .streaming
     }
 
@@ -646,6 +683,11 @@ final class HostConnection: ObservableObject {
     private func handleHostEvent(_ e: HostEvent) {
         switch e {
         case .pong(let t):
+            if let stamp = probeStamp, abs(t - stamp) < 0.0001 {
+                probe?.cancel()
+                probe = nil
+                probeStamp = nil
+            }
             lastPong = .now()
             roundTripMs = Int((Date().timeIntervalSince1970 - t) * 1000)
         case .notice(let n): notice = n

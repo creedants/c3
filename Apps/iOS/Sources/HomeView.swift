@@ -456,10 +456,16 @@ extension HostConnection {
         }
     }
 
+    var latencyLabel: String? {
+        guard let ms = roundTripMs else { return nil }
+        let quality = ms < 80 ? "Fast" : (ms < 180 ? "Moderate" : "High latency")
+        return "\(quality) · \(ms) ms"
+    }
+
     /// State plus frame rate and latency (full screen and the pill's menu only).
     var statusText: String {
         guard phase == .streaming else { return shortState }
-        return [shortState, fps.map { "\($0) fps" }, roundTripMs.map { "\($0) ms" }].compactMap { $0 }.joined(separator: " · ")
+        return [shortState, route, fps.map { "\($0) fps" }, latencyLabel].compactMap { $0 }.joined(separator: " · ")
     }
 
     var statusColor: Color {
@@ -528,7 +534,7 @@ struct StatusPill: View {
                 }
                 Button(role: .destructive) { model.forget(connection.host) } label: { Label("Forget This Mac", systemImage: "trash") }
             } header: {
-                Text([connection.statusText, connection.route].compactMap { $0 }.joined(separator: " · "))
+                Text(connection.statusText)
             }
             if AccountStore.isRequired {
                 Section {
@@ -739,7 +745,7 @@ private struct ConnectionDetails: View {
                 Section(connection.host.name) {
                     LabeledContent("Session", value: connection.shortState)
                     LabeledContent("Route", value: connection.route ?? "Unavailable")
-                    if let ms = connection.roundTripMs { LabeledContent("Round trip", value: "\(ms) ms") }
+                    if let latency = connection.latencyLabel { LabeledContent("Round trip", value: latency) }
                     if let ms = connection.authenticationMs { LabeledContent("Authenticated", value: "\(ms) ms") }
                     if let ms = connection.firstFrameMs { LabeledContent("First frame ready", value: "\(ms) ms") }
                     if let ms = connection.fallbackMs { LabeledContent("Socket video requested", value: "\(ms) ms") }

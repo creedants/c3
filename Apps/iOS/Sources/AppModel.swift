@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SwiftUI
 import OtoniCore
 
@@ -12,6 +13,25 @@ final class AppModel: ObservableObject {
     @Published var pendingInvite: PairingInvite?
     @AppStorage("selectedHostId") private var selectedHostId: String = ""
 
+    private let monitor = NWPathMonitor()
+    private var lastPath: NWPath?
+
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self, path != self.lastPath else { return }
+                let initial = self.lastPath == nil
+                self.lastPath = path
+                guard !initial, path.status == .satisfied,
+                      AccountPreview.isApproved(AccountStore.shared) else { return }
+                self.connection?.checkPath()
+            }
+        }
+        monitor.start(queue: .main)
+    }
+
+    deinit { monitor.cancel() }
+
     var hosts: [PairedHost] { identity.hosts }
     var currentHost: PairedHost? { connection?.host }
 
@@ -19,7 +39,7 @@ final class AppModel: ObservableObject {
     func autoConnect() {
         identity.mergeCloudHosts()
         if let c = connection {
-            if !c.isActive && c.allowAutomaticConnect { c.connect() }
+            if c.isActive { c.checkPath() } else if c.allowAutomaticConnect { c.connect() }
             return
         }
         guard let host = identity.hosts.first(where: { $0.id == selectedHostId }) ?? identity.hosts.first else { return }

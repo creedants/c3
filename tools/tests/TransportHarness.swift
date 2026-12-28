@@ -227,6 +227,7 @@ struct VoiceStreamer { static let sampleRate = 16000 }
         oldHandler?(.rejected(.init(reason: .badProof)))
         precondition(c.phase == .authenticating)
         next.onMessage?(.rejected(.init(reason: .unpaired)))
+        c.checkPath()
         precondition(!c.allowAutomaticConnect && !c.isActive)
         c.connect()
         let third = WebSocketChannel.opened.last!
@@ -234,6 +235,7 @@ struct VoiceStreamer { static let sampleRate = 16000 }
         third.onMessage?(.auth(.init(proof: Data())))
         third.onState?(.closed(nil))
         c.disconnect()
+        c.checkPath()
         let n = WebSocketChannel.opened.count
         try await Task.sleep(for: .milliseconds(300))
         precondition(c.phase == .idle && WebSocketChannel.opened.count == n)
@@ -273,6 +275,24 @@ struct VoiceStreamer { static let sampleRate = 16000 }
         c.sendVoice(Data([1]))
         precondition(!SecureChannel.sent.contains { if case .input(.voice(.chunk)) = $0 { true } else { false } })
         c.disconnect()
+        c.connect()
+        let live = WebSocketChannel.opened.last!
+        live.onState?(.ready)
+        live.onMessage?(.auth(.init(proof: Data())))
+        let original = c.attempt
+        c.checkPath()
+        guard case .input(.ping(let stamp)) = SecureChannel.sent.last else { fatalError() }
+        SecureChannel.next = .hostEvent(.pong(sentAt: stamp))
+        live.onMessage?(.sealed(.init(seq: 1, box: Data())))
+        try await Task.sleep(for: .milliseconds(1650))
+        precondition(c.attempt == original)
+        c.checkPath()
+        SecureChannel.next = .hostEvent(.pong(sentAt: stamp))
+        live.onMessage?(.sealed(.init(seq: 2, box: Data())))
+        try await Task.sleep(for: .milliseconds(1850))
+        precondition(c.attempt != original && WebSocketChannel.opened.last !== live && c.retryNumber == 1)
+        c.disconnect()
+        print("Healthy path preserved, stale echo ignored and silent path replaced")
         print("Completed \(cycles) simulated handoffs without replaying motion or microphone data")
     }
 }
