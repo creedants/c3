@@ -69,6 +69,8 @@ final class RemoteControlsTests: XCTestCase {
     }
 
     func testDesktopViewportAndWireMessages() throws {
+        XCTAssertEqual(DesktopMessage.displaySize(CGSize(width: 800, height: 400), readable: true), CGSize(width: 1080, height: 540))
+        XCTAssertEqual(DesktopMessage.displaySize(CGSize(width: 400, height: 800), readable: true), CGSize(width: 540, height: 1080))
         XCTAssertNil(DesktopMessage.displaySize(.zero))
         XCTAssertNil(DesktopMessage.displaySize(CGSize(width: CGFloat.infinity, height: 700)))
         XCTAssertEqual(DesktopMessage.displaySize(CGSize(width: 800, height: 600)), CGSize(width: 1440, height: 1080))

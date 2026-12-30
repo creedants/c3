@@ -9,7 +9,30 @@ struct FullscreenView: View {
     @Binding var trackpad: Bool
     @Binding var flatKeyboard: Bool
     var exitOnPortrait = false
+    var reviewOnOpen = false
     @AppStorage("preferLaptopKeyboard") private var preferLaptopKeyboard = true
+    @AppStorage("duoAutoFit") private var autoFit = true
+    @AppStorage("duoReadable") private var readable = false
+    @State private var requestedSize: CGSize?
+    private var onDuo: Bool {
+        connection.duoDisplay != nil && connection.selectedDisplay == connection.duoDisplay
+    }
+    private var targetSize: CGSize? {
+        let height = split.map { $0.minY - 4 } ?? (availableSize.height - dockHeight)
+        return DesktopMessage.displaySize(CGSize(width: availableSize.width, height: height), readable: readable)
+    }
+    private var adaptiveSize: CGSize? {
+        guard onDuo, connection.hostInfo?.supportsAdaptiveDisplay == true,
+              autoFit, enabled, !typing, !pointer.dragging, !connection.switchingDisplay else { return nil }
+        return targetSize
+    }
+    private func extend(_ size: CGSize) {
+        requestedSize = size
+        fill = false
+        windowMode = false
+        connection.clearWindow()
+        connection.desktop(.extend(width: Int(size.width), height: Int(size.height)))
+    }
     @State private var availableSize = CGSize.zero
     private var flatHeight: CGFloat? { FlatKeyboard.height(in: availableSize) }
     private var split: CGRect? {
@@ -133,6 +156,12 @@ struct FullscreenView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             availableSize = size
         }
+        .task(id: adaptiveSize) {
+            guard let size = adaptiveSize, requestedSize != size else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, adaptiveSize == size else { return }
+            extend(size)
+        }
         .onChange(of: split != nil) { _, _ in releaseDrag() }
         .onGeometryChange(for: CGRect?.self) { $0.laptopDivision } action: { fold in
             let wasFolded = division != nil
@@ -156,6 +185,10 @@ struct FullscreenView: View {
         .sheet(isPresented: $showingPassword) {
             RemotePasswordSheet(connection: connection)
         }
+        .overlay(alignment: .top) {
+            AttentionBanner(connection: connection) { reviewFront() }.padding(.top, 8)
+        }
+        .onAppear { if reviewOnOpen { reviewFront() } }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onChange(of: keyboardFocused) { _, focused in
@@ -200,10 +233,10 @@ struct FullscreenView: View {
         .onDisappear { releaseDrag(); muteDesktop(); connection.clearWindow() }
         .onChange(of: verticalSizeClass) { _, c in
             releaseDrag()
-            if c == .regular, split == nil, exitOnPortrait { dismiss() }
+            if !onDuo, c == .regular, split == nil, exitOnPortrait { dismiss() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-            if exitOnPortrait, split == nil, UIDevice.current.orientation == .portrait { dismiss() }
+            if !onDuo, exitOnPortrait, split == nil, UIDevice.current.orientation == .portrait { dismiss() }
         }
         .onChange(of: connection.phase) { _, p in if p != .streaming && !preview { dismiss() } }
     }
@@ -367,6 +400,13 @@ struct FullscreenView: View {
         }
     }
 
+    private func reviewFront() {
+        releaseDrag()
+        fill = false
+        windowMode = true
+        connection.fitFrontWindow()
+    }
+
     private func toggleWindowMode() {
         windowMode.toggle()
         if windowMode {
@@ -464,6 +504,12 @@ struct FullscreenView: View {
             if showingOptions { closeOptions { switchApp(sameApp: true) } }
             else { switchApp(sameApp: true) }
         }.disabled(!canType || pointer.dragging)
+        if connection.hostInfo?.supportsFrontWindow == true {
+            Button("Fit active window", systemImage: "macwindow.on.rectangle") {
+                showingOptions = false
+                reviewFront()
+            }.disabled(!canType)
+        }
         if canFocusWindow {
             Toggle("Focus Window", systemImage: "macwindow", isOn: Binding(
                 get: { windowMode }, set: { if $0 != windowMode { toggleWindowMode() } }
@@ -483,13 +529,15 @@ struct FullscreenView: View {
         if toolsAvailable {
             Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio", systemImage: "speaker.wave.2", action: toggleSound)
             if !omarchy { Toggle("Follow text field", isOn: $followField) }
-            if !omarchy, let size = DesktopMessage.displaySize(CGSize(width: availableSize.width,
-                    height: split.map { $0.minY - 4 } ?? (availableSize.height - dockHeight))) {
-                Button("Extend to Duo", systemImage: "display.2") {
+            if !omarchy, let size = targetSize {
+                Button(onDuo ? "Refit Duo display" : "Extend to Duo", systemImage: "display.2") {
                     showingOptions = false
-                    fill = false
-                    connection.desktop(.extend(width: Int(size.width), height: Int(size.height)))
+                    extend(size)
                 }.disabled(connection.switchingDisplay)
+                if connection.hostInfo?.supportsAdaptiveDisplay == true {
+                    Toggle("Fit Duo on fold and rotation", isOn: $autoFit)
+                    Toggle("Larger text on Duo", isOn: $readable)
+                }
             }
         }
     }

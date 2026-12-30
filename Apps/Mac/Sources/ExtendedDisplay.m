@@ -18,8 +18,8 @@ void *C3CreateDisplay(unsigned width, unsigned height, unsigned *identifier) {
         if (!descriptor || !settings || !screen || !mode) return NULL;
         [descriptor setValue:@"C3 Duo" forKey:@"name"];
         [descriptor setValue:dispatch_get_main_queue() forKey:@"queue"];
-        [descriptor setValue:@(width * 2) forKey:@"maxPixelsWide"];
-        [descriptor setValue:@(height * 2) forKey:@"maxPixelsHigh"];
+        [descriptor setValue:@2880 forKey:@"maxPixelsWide"];
+        [descriptor setValue:@2880 forKey:@"maxPixelsHigh"];
         [descriptor setValue:[NSValue valueWithSize:NSMakeSize(width * 0.20, height * 0.20)] forKey:@"sizeInMillimeters"];
         [descriptor setValue:@0xC3 forKey:@"vendorID"];
         [descriptor setValue:@1 forKey:@"productID"];
@@ -39,4 +39,20 @@ void *C3CreateDisplay(unsigned width, unsigned height, unsigned *identifier) {
 
 void C3ReleaseDisplay(void *display) {
     if (display) CFRelease(display);
+}
+
+// Change only the session-owned display. Keep its ID and windows on rotation.
+bool C3ResizeDisplay(void *handle, unsigned width, unsigned height) {
+    @try {
+        id<C3DisplaySPI> display = (__bridge id)handle;
+        id settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
+        Class mode = NSClassFromString(@"CGVirtualDisplayMode");
+        id resolution = [(id<C3DisplaySPI>)[mode alloc] initWithWidth:width height:height refreshRate:60.0];
+        if (!display || !settings || !resolution) return false;
+        [settings setValue:@1 forKey:@"hiDPI"];
+        [settings setValue:@[resolution] forKey:@"modes"];
+        return [display applySettings:settings];
+    } @catch (NSException *exception) {
+        return false;
+    }
 }

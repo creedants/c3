@@ -176,7 +176,7 @@ final class HostController: ObservableObject {
             MainActor.assumeIsolated { self?.refreshPermissions() }
         }
         timers.append(Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshPermissions() }
+            Task { @MainActor in self?.refreshPermissions(); self?.refreshAlerts() }
         })
         // Addresses change when you switch networks; keep iCloud current. Also keep the pairing QR fresh.
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -369,6 +369,48 @@ final class HostController: ObservableObject {
         updatePower()
     }
 
+    private var alerts: [String] = []
+    private var dialogID: String?
+
+    // No titles, dialog contents, screenshots or process IDs leave the host.
+    private func refreshAlerts() {
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/c3-alerts")
+        let push = FileManager.default.fileExists(atPath: root.appendingPathComponent("watch").path)
+        guard servicesRunning, active != nil || push else { alerts = []; dialogID = nil; return }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let visible = windows.contains { item in
+            guard let pid = item[kCGWindowOwnerPID as String] as? pid_t,
+                  let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                  ["com.apple.SecurityAgent", "com.apple.UserNotificationCenter", "com.apple.CoreServicesUIAgent"].contains(bundle),
+                  let bounds = item[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
+            return (bounds["Width"] ?? 0) >= 150 && (bounds["Height"] ?? 0) >= 70
+        }
+        if visible != (dialogID != nil) {
+            dialogID = visible ? "permission:" + UUID().uuidString : nil
+        }
+        if push {
+            let flag = root.appendingPathComponent("dialog")
+            if let dialogID {
+                if (try? String(contentsOf: flag, encoding: .utf8)) != dialogID {
+                    try? Data(dialogID.utf8).write(to: flag, options: .atomic)
+                }
+            } else { try? FileManager.default.removeItem(at: flag) }
+        }
+        var next = [dialogID].compactMap { $0 }
+        for kind in ["waiting", "failed", "done"] {
+            let url = root.appendingPathComponent(kind)
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == 36,
+                  let modified = values.contentModificationDate, Date().timeIntervalSince(modified) < 3600,
+                  let raw = try? String(contentsOf: url, encoding: .utf8), let id = UUID(uuidString: raw) else { continue }
+            next.append(kind + ":" + id.uuidString)
+        }
+        if next != alerts {
+            alerts = next
+            active?.sendMessage(.hostInfo(hostInfo()))
+        }
+    }
+
     private func hostInfo() -> HostInfo {
         let displays = NSScreen.screens.compactMap { screen -> DisplayInfo? in
             guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return nil }
@@ -384,6 +426,9 @@ final class HostController: ObservableObject {
         info.supportsWindowFocus = true
         info.supportsAppCycle = true
         info.supportsAppScrub = true
+        info.supportsAdaptiveDisplay = true
+        info.supportsFrontWindow = true
+        info.attention = alerts
         return info
     }
 

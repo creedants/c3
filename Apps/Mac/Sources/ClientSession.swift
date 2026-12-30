@@ -14,6 +14,7 @@ final class ClientSession: Identifiable {
     private let handshake: HostHandshake
     private var secure: SecureChannel?
     private var sound: DesktopSound?
+    private var displayRevision = UUID()
     private var extraScreen: DuoScreen?
     private var pendingAppFocus: UUID?
     private var windowWatch: Task<Void, Never>?
@@ -315,6 +316,9 @@ private func createScreen(_ width: UInt32, _ height: UInt32, _ id: UnsafeMutable
 @_silgen_name("C3ReleaseDisplay")
 private func releaseScreen(_ screen: UnsafeMutableRawPointer)
 
+@_silgen_name("C3ResizeDisplay")
+private func resizeScreen(_ screen: UnsafeMutableRawPointer, _ width: UInt32, _ height: UInt32) -> Bool
+
 private final class DuoScreen {
     let object: UnsafeMutableRawPointer
     let id: UInt32
@@ -375,6 +379,9 @@ private extension ClientSession {
                 self.pendingAppFocus = nil
                 self.watchWindow(token: token, at: nil)
             }
+        case .frontWindow(let token):
+            pendingAppFocus = nil
+            watchWindow(token: token, at: nil)
         case .stopWindow:
             pendingAppFocus = nil
             windowWatch?.cancel()
@@ -393,7 +400,15 @@ private extension ClientSession {
             }
         case .extend(let width, let height):
             guard (480...1440).contains(width), (480...1440).contains(height) else { return }
-            if extraScreen == nil { extraScreen = DuoScreen(width, height) }
+            let revision = UUID()
+            displayRevision = revision
+            let creating = extraScreen == nil
+            if let existing = extraScreen {
+                if !resizeScreen(existing.object, UInt32(width), UInt32(height)) {
+                    send(.desktop(.unavailable("Duo resize failed. Your current display is still selected.")))
+                    return
+                }
+            } else { extraScreen = DuoScreen(width, height) }
             guard let screen = extraScreen else {
                 send(.desktop(.unavailable("This Mac could not create a Duo display.")))
                 return
@@ -401,15 +416,15 @@ private extension ClientSession {
             Task { @MainActor [weak self, weak screen] in
                 for _ in 0..<25 {
                     try? await Task.sleep(for: .milliseconds(120))
-                    guard let self, let screen, extraScreen === screen else { return }
+                    guard let self, let screen, extraScreen === screen, displayRevision == revision else { return }
                     let info = hostInfo()
-                    if info.displays.contains(where: { $0.id == screen.id }) {
+                    if info.displays.contains(where: { $0.id == screen.id && $0.widthPoints == width && $0.heightPoints == height }) {
                         send(.hostInfo(info))
                         send(.desktop(.ready(screen.id)))
                         return
                     }
                 }
-                self?.extraScreen = nil
+                if creating { self?.extraScreen = nil }
                 self?.send(.desktop(.unavailable("Duo display did not become available.")))
             }
         default: break

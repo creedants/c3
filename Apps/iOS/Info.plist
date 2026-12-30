@@ -37,6 +37,8 @@
 	<array>
 		<string>_otoni._tcp</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Authenticate to review desktop alerts in C3.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan a pairing code or share a live camera preview with your paired Mac when you choose Camera.</string>
 	<key>NSLocalNetworkUsageDescription</key>

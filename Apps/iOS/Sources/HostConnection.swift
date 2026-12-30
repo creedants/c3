@@ -139,6 +139,16 @@ final class HostConnection: ObservableObject {
         desktop(.windowAt(token: token, x: x, y: y))
     }
 
+    @Published private(set) var duoDisplay: UInt32?
+
+    func fitFrontWindow() {
+        guard hostInfo?.supportsFrontWindow == true, phase == .streaming, !switchingDisplay else { return }
+        let token = UUID()
+        windowToken = token
+        focusedWindow = nil
+        desktop(.frontWindow(token: token))
+    }
+
     func clearWindow() {
         if windowToken != nil { desktop(.stopWindow) }
         windowToken = nil
@@ -398,6 +408,8 @@ final class HostConnection: ObservableObject {
         windowToken = nil
         focusedWindow = nil
         focusPoint = nil
+        if selectedDisplay == duoDisplay { selectedDisplay = nil }
+        duoDisplay = nil
         hostInfo = nil
         notice = nil
         route = nil
@@ -490,6 +502,7 @@ final class HostConnection: ObservableObject {
                     focusPoint = CGPoint(x: x, y: y)
                 }
             case .ready(let id):
+                duoDisplay = id
                 if let display = hostInfo?.displays.first(where: { $0.id == id }) { selectDisplay(display) }
             case .unavailable(let message): desktopError = message
             default: break

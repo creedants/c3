@@ -95,6 +95,7 @@ targets:
             CFBundleURLSchemes: [c3remote]
         NSLocalNetworkUsageDescription: C3 connects to your Mac on your local network.
         # WebRTC links camera APIs even though pairing currently uses the system Camera app.
+        NSFaceIDUsageDescription: Authenticate to review desktop alerts in C3.
         NSCameraUsageDescription: Scan a pairing code or share a live camera preview with your paired Mac when you choose Camera.
         NSBonjourServices: [_otoni._tcp]
         NSMicrophoneUsageDescription: C3 sends your voice to your Mac so Skydive can hear you.

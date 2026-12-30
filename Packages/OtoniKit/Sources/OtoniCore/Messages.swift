@@ -132,6 +132,7 @@ public enum SessionMessage: Codable, Equatable, Sendable {
 
 /// Only sent after the authenticated host advertises desktop tools.
 public enum DesktopMessage: Codable, Equatable, Sendable {
+    case frontWindow(token: UUID)
     case scrubApps(steps: Int, focus: UUID?)
     case workspaceMap(Bool)
     case workspaceAction(slot: Int, window: String?, move: Bool)
@@ -148,10 +149,10 @@ public enum DesktopMessage: Codable, Equatable, Sendable {
     case ready(UInt32)
     case unavailable(String)
 
-    public static func displaySize(_ viewport: CGSize) -> CGSize? {
+    public static func displaySize(_ viewport: CGSize, readable: Bool = false) -> CGSize? {
         guard viewport.width.isFinite, viewport.height.isFinite,
               viewport.width >= 240, viewport.height >= 180 else { return nil }
-        let scale = 1440 / max(viewport.width, viewport.height)
+        let scale = (readable ? 1080 : 1440) / max(viewport.width, viewport.height)
         func even(_ length: CGFloat) -> CGFloat { max(480, (length * scale / 2).rounded() * 2) }
         return CGSize(width: even(viewport.width), height: even(viewport.height))
     }
@@ -237,6 +238,9 @@ public struct HostInfo: Codable, Equatable, Sendable {
     public var supportsAppCycle: Bool?
     public var keyboardPlatform: String?
     public var supportsAppScrub: Bool?
+    public var supportsAdaptiveDisplay: Bool?
+    public var supportsFrontWindow: Bool?
+    public var attention: [String]?
     public var supportsWorkspaceMap: Bool?
     public var workspaceWindows: [WorkspaceWindow]?
     public var activeSlot: Int?

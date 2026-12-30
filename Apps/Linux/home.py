@@ -1,3 +1,5 @@
+import uuid
+import time
 import asyncio
 import contextlib
 import ipaddress
@@ -46,11 +48,54 @@ async def incoming(ws):
             return
 
 
+ALERTS = Path.home() / ".local/share/c3-alerts"
+
+
+def agent_alerts(root):
+    events = []
+    for kind in ("waiting", "failed", "done"):
+        path = root / kind
+        try:
+            if (not path.is_symlink() and path.is_file() and path.stat().st_size == 36
+                    and time.time() - path.stat().st_mtime < 3600):
+                events.append(f"{kind}:{uuid.UUID(path.read_text())}")
+        except (OSError, ValueError):
+            pass
+    return events
+
+
+async def monitor_dialogs():
+    global dialog
+    while True:
+        try:
+            if observing or (ALERTS / "watch").exists():
+                visible = any(w.get("mapped") and not w.get("hidden") and
+                              w.get("class", "").lower() in {"polkit-gnome-authentication-agent-1",
+                              "hyprpolkitagent", "org.kde.polkit-kde-authentication-agent-1", "polkit-kde-authentication-agent-1"}
+                              for w in await query("clients"))
+                dialog = (dialog or "permission:" + str(uuid.uuid4())) if visible else None
+                flag = ALERTS / "dialog"
+                if (ALERTS / "watch").exists():
+                    if not dialog:
+                        flag.unlink(missing_ok=True)
+                    elif not flag.exists() or flag.read_text() != dialog:
+                        flag.write_text(dialog)
+            else:
+                dialog = None
+        except (OSError, RuntimeError, TimeoutError, ValueError):
+            pass
+        await asyncio.sleep(2)
+
+
+observing = False
+dialog = None
+
+
 async def session(channel, desktop):
     media = Media(desktop, channel)
     _, _, width, height = desktop.geometry
     info = dict(hostName="Home", keyboardPlatform="omarchy", supportsWorkspaceMap=True, chatGPTInstalled=False, supportsDesktopTools=True,
-                supportsWindowFocus=True, supportsAppCycle=True,
+                supportsFrontWindow=True, supportsWindowFocus=True, supportsAppCycle=True,
                 permissions=dict(screenRecording=True, accessibility=True),
                 displays=[dict(id=1, name=desktop.output, widthPoints=width,
                                heightPoints=height, isMain=True)])
@@ -68,6 +113,9 @@ async def session(channel, desktop):
                 status = await desktop.workspace_status(include_apps)
             except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
                 status = {}
+            events = ([dialog] if dialog else []) + agent_alerts(ALERTS)
+            if events:
+                status["attention"] = events
             if status != last:
                 await channel.send(wrap("hostInfo", info | status))
                 last = status
@@ -128,10 +176,14 @@ async def session(channel, desktop):
                         sound = tasks.create_task(media.audio()) if event["_0"] else None
                     elif kind == "played":
                         media.ack(media.audio_credit)
-                    elif kind in ("windowAt", "cycleApp", "stopWindow"):
+                    elif kind in ("windowAt", "cycleApp", "stopWindow", "frontWindow"):
                         await cancel(follow)
                         if kind != "stopWindow":
-                            win = await desktop.select(event, cycle=kind == "cycleApp")
+                            if kind == "frontWindow":
+                                active = (await query("activewindow")).get("address")
+                                win = next((w for w in await desktop.windows() if w["address"] == active), None)
+                            else:
+                                win = await desktop.select(event, cycle=kind == "cycleApp")
                             token = event.get("token") or event.get("focus")
                             if token:
                                 follow = tasks.create_task(watch(token, win))
@@ -158,6 +210,7 @@ async def main():
     busy = asyncio.Lock()
 
     async def connect(ws):
+        global observing
         desktop = None
         try:
             if not ipaddress.ip_address(ws.remote_address[0]) in ipaddress.ip_network("100.64.0.0/10"):
@@ -172,8 +225,10 @@ async def main():
                 desktop = Desktop(next(m for m in monitors if m["focused"]))
                 desktop.start()
                 try:
+                    observing = True
                     await session(channel, desktop)
                 finally:
+                    observing = False
                     desktop.close()
         except ConnectionClosed:
             pass
@@ -188,7 +243,11 @@ async def main():
         async with await asyncio.start_unix_server(
                 lambda r,w: identity.pair(r,w,address), path=SOCKET):
             print("C3 Home ready on Tailscale", flush=True)
-            await stop.wait()
+            monitor = asyncio.create_task(monitor_dialogs())
+            try:
+                await stop.wait()
+            finally:
+                await cancel(monitor)
 
 
 async def pair():

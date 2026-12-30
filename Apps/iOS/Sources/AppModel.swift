@@ -13,6 +13,34 @@ final class AppModel: ObservableObject {
     @Published var pendingInvite: PairingInvite?
     @AppStorage("selectedHostId") private var selectedHostId: String = ""
 
+    @Published var showInbox = false
+    @Published var seenAlerts = Set<String>()
+    @Published private(set) var inbox: [Entry] = []
+    struct Entry: Identifiable {
+        let id: String
+        let host: String
+        let date: Date
+    }
+
+    static func alertTitle(_ event: String) -> String? {
+        switch event.split(separator: ":").first {
+        case "waiting": "Agent needs input"
+        case "failed": "Agent failed"
+        case "done": "Agent finished"
+        case "permission": "System dialog"
+        default: nil
+        }
+    }
+
+    func recordAlerts(_ events: [String], host: String) {
+        for event in events.prefix(4).reversed() where event.count <= 50 && Self.alertTitle(event) != nil {
+            guard !inbox.contains(where: { $0.id == event }) else { continue }
+            inbox.insert(Entry(id: event, host: host, date: Date()), at: 0)
+        }
+        inbox = Array(inbox.prefix(40))
+        seenAlerts.formIntersection(inbox.map(\.id))
+    }
+
     private let monitor = NWPathMonitor()
     private var lastPath: NWPath?
 
@@ -59,6 +87,7 @@ final class AppModel: ObservableObject {
             connection?.disconnect()
             connection = nil
         }
+        inbox.removeAll { $0.host == host.id }
         identity.remove(host.id)
         objectWillChange.send()
     }

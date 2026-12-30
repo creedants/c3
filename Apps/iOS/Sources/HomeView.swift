@@ -1,3 +1,4 @@
+import LocalAuthentication
 import AVFoundation
 import SwiftUI
 import OtoniCore
@@ -66,6 +67,7 @@ struct HomeView: View {
             }
         }
         .onOpenURL { url in
+            if url.absoluteString == "c3remote://alerts" { model.showInbox = true; return }
             if approved { model.handle(url: url, confirm: true) } else { pendingLink = url }
         }
         .task {
@@ -94,6 +96,7 @@ struct SessionHome: View {
     @AppStorage("leftHanded") private var leftHanded = false
     @AppStorage("fullscreenTrackpad") private var fullscreenTrackpad = true
     @State private var fullscreen = false
+    @State private var reviewing = false
     /// Full screen was entered by rotating to landscape, so rotating back exits it.
     @State private var byRotation = false
     @State private var horizontalFold = false
@@ -112,6 +115,10 @@ struct SessionHome: View {
             StatusPill(connection: connection, pasteLink: $pasteLink, scanning: $scanning, preview: isPreview)
                 .padding(.horizontal, 20)
                 .padding(.top, 6)
+            AttentionBanner(connection: connection) {
+                reviewing = true
+                fullscreen = true
+            }
             ZStack {
                 screenCard
                     .frame(maxHeight: .infinity, alignment: .center)
@@ -131,8 +138,11 @@ struct SessionHome: View {
         .onGeometryChange(for: Bool.self) { FlatKeyboard.height(in: $0.size) != nil } action: { fits in
             fitsKeyboard = fits
         }
-        .fullScreenCover(isPresented: $fullscreen, onDismiss: { byRotation = false; flatKeyboard = false }) {
-            FullscreenView(connection: connection, audio: audio, pointer: $pointer, trackpad: $fullscreenTrackpad, flatKeyboard: $flatKeyboard, exitOnPortrait: byRotation)
+        .onChange(of: connection.hostInfo?.attention, initial: true) { _, events in
+            if let events { model.recordAlerts(events, host: connection.host.id) }
+        }
+        .fullScreenCover(isPresented: $fullscreen, onDismiss: { reviewing = false; byRotation = false; flatKeyboard = false }) {
+            FullscreenView(connection: connection, audio: audio, pointer: $pointer, trackpad: $fullscreenTrackpad, flatKeyboard: $flatKeyboard, exitOnPortrait: byRotation, reviewOnOpen: reviewing)
                 .environmentObject(model)
         }
         .pairingLinkAlert(isPresented: $pasteLink, link: $link)
@@ -524,6 +534,7 @@ struct StatusPill: View {
                 Button { pasteLink = true } label: { Label("Pair with Link", systemImage: "link") }
             }
             Section {
+                Button { model.showInbox = true } label: { Label("Recent alerts", systemImage: "bell") }
                 Button { details = true } label: { Label("Connection & Controls", systemImage: "slider.horizontal.3") }
                 Button { pinnedMac = pinnedMac == connection.host.id ? "" : connection.host.id } label: {
                     Label(pinnedMac == connection.host.id ? "Unpin Mac" : "Pin Mac", systemImage: "pin")
@@ -568,6 +579,27 @@ struct StatusPill: View {
             .accessibilityLabel("\(connection.host.name), \(state)")
         }
         .buttonStyle(.plain)
+        .sheet(isPresented: $model.showInbox) {
+            NavigationStack {
+                List(model.inbox) { item in
+                    if let host = model.hosts.first(where: { $0.id == item.host }) {
+                        Button {
+                            model.showInbox = false
+                            model.seenAlerts.insert(item.id)
+                            if host.id != connection.host.id || !connection.isActive { model.select(host) }
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(AppModel.alertTitle(item.id) ?? "Alert").bold()
+                                HStack { Text(host.name); Text(item.date, style: .relative) }.font(.caption)
+                            }
+                        }
+                    }
+                }
+                .overlay { if model.inbox.isEmpty { ContentUnavailableView("No recent alerts", systemImage: "bell") } }
+                .navigationTitle("Recent alerts")
+                .toolbar { Button("Done") { model.showInbox = false } }
+            }
+        }
         .sheet(isPresented: $details) { ConnectionDetails(connection: connection) }
     }
 }
@@ -838,6 +870,53 @@ private struct ConnectionDetails: View {
         VStack(alignment: .leading, spacing: 4) {
             Label(name, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.circle")
             if !ok { Text(help).font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+/// Alerts never carry commands, window titles or a button to grant access.
+struct AttentionBanner: View {
+    @ObservedObject var connection: HostConnection
+    @EnvironmentObject private var model: AppModel
+    let review: () -> Void
+    @State private var authorizing = false
+    @State private var authFailed = false
+
+    var body: some View {
+        if connection.phase == .streaming,
+           let event = connection.hostInfo?.attention?.first(where: { !model.seenAlerts.contains($0) }),
+           let title = AppModel.alertTitle(event) {
+            HStack {
+                Button {
+                    guard !authorizing else { return }
+                    authorizing = true
+                    let attempt = connection.attempt
+                    Task { @MainActor in
+                        defer { authorizing = false }
+                        let allowed = try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication,
+                            localizedReason: "Review the live desktop on " + connection.host.name)
+                        guard allowed == true else { authFailed = true; return }
+                        guard attempt == connection.attempt, connection.phase == .streaming,
+                              connection.hostInfo?.attention?.contains(event) == true,
+                              !model.seenAlerts.contains(event) else { return }
+                        model.seenAlerts.insert(event)
+                        review()
+                    }
+                } label: {
+                    Label(title, systemImage: "bell.badge.fill")
+                    Text("Review").bold()
+                }
+                Divider().frame(height: 18)
+                Button { model.seenAlerts.insert(event) } label: {
+                    Image(systemName: "xmark").frame(width: 36, height: 44)
+                }.accessibilityLabel("Dismiss alert")
+            }
+            .font(.subheadline)
+            .padding(.leading, 16).padding(.trailing, 4)
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.88), in: Capsule())
+            .alert("Review requires device authentication", isPresented: $authFailed) { Button("OK") {} }
+            .padding(.horizontal, 8)
         }
     }
 }
