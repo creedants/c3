@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidTag
 
 
 from desktop import Desktop, bounds, key_args
-from home import session, listener
+from home import session, listener, agent_alerts
 from media import Encoder
 from protocol import Channel, Identity, b64, decode, wrap
 
@@ -23,6 +23,19 @@ def picture():
 
 
 class TestHome(unittest.IsolatedAsyncioTestCase):
+    def test_alert_files(self):
+        import os
+        import uuid
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = str(uuid.uuid4())
+            (root / "waiting").write_text(key)
+            (root / "failed").write_text("private description")
+            (root / "done").symlink_to(root / "waiting")
+            self.assertEqual(agent_alerts(root), ["waiting:" + key])
+            os.utime(root / "waiting", (0, 0))
+            self.assertEqual(agent_alerts(root), [])
+
     def test_decode(self):
         decoder = av.CodecContext.create("h264", "r")
         encoder = Encoder(30, 2500000)

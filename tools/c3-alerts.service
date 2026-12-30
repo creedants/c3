@@ -1,0 +1,16 @@
+[Unit]
+Description=C3 local T3 status alerts
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/c3-alerts/project
+ExecStart=%h/.local/bin/c3-alert watch --project ${C3_PROJECT}
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Host-local C3 agent signal and optional notification forwarder."""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+ROOT = Path.home() / ".local/share/c3-alerts"
+KINDS = ("waiting", "failed", "done")
+
+
+def emit(kind):
+    target = ROOT / kind
+    temp = ROOT / (".event-" + str(uuid.uuid4()))
+    temp.write_text(str(uuid.uuid4()))
+    temp.replace(target)
+
+
+def snapshot(rows):
+    result = {}
+    for row in rows:
+        if row.get("parentThreadId") or not row.get("latestRunId"):
+            continue
+        kind = "waiting" if row.get("waitingForInput") else {
+            "failed": "failed", "completed": "done"}.get(row["status"])
+        result[row["threadId"]] = (row["latestRunId"], kind)
+    return result
+
+
+def changes(previous, current):
+    if previous is None:
+        return set()
+    return {kind for key, (run, kind) in current.items()
+            if kind and previous.get(key) != (run, kind)}
+
+
+def forward(topic):
+    # Only a constant message goes to the optional provider. Never send a
+    # host name, event data, pairing material, or an approval action.
+    conn = http.client.HTTPSConnection("ntfy.sh", timeout=6)
+    try:
+        conn.request("POST", "/" + topic, b"Open C3 to review your desktop.",
+                     {"Title": "C3", "Click": "c3remote://alerts", "Cache": "no"})
+        if conn.getresponse().status != 200:
+            raise OSError("delivery failed")
+    finally:
+        conn.close()
+
+
+def watch(projects, topic):
+    previous = {}
+    pending = set()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    delivered = set()
+    marker = ROOT / "watch"
+    if topic:
+        (ROOT / "dialog").unlink(missing_ok=True)
+        marker.touch()
+    try:
+        while True:
+            updates = set()
+            for project in projects:
+                try:
+                    raw = subprocess.check_output(["t3", "thread", "list", "--project", project, "--json"],
+                                                  timeout=8, stderr=subprocess.DEVNULL)
+                    state = snapshot(json.loads(raw))
+                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                    print("Cannot read T3 status, retrying.", file=sys.stderr)
+                    continue
+                old = previous.get(project)
+                if old is not None:
+                    pending.update((project, key, run) for key, (run, kind) in state.items()
+                                   if kind == "waiting" and old.get(key) != (run, kind))
+                updates.update(changes(old, state))
+                previous[project] = state
+            was_waiting = bool(pending)
+            pending = {(p, key, run) for p, key, run in pending
+                       if previous[p].get(key) == (run, "waiting")}
+            if was_waiting and not pending:
+                (ROOT / "waiting").unlink(missing_ok=True)
+            for kind in updates:
+                emit(kind)
+            if topic:
+                present = set()
+                for name in (*KINDS, "dialog"):
+                    path = ROOT / name
+                    try:
+                        if path.is_file() and path.stat().st_size < 64 and time.time() - path.stat().st_mtime < 3600:
+                            present.add(path.read_text())
+                    except OSError:
+                        pass
+                delivered.intersection_update(present)
+                if present - delivered:
+                    try:
+                        forward(topic)
+                        delivered = present
+                    except (OSError, http.client.HTTPException):
+                        print("Notification delivery failed.", file=sys.stderr)
+                        time.sleep(25)
+            time.sleep(5)
+    finally:
+        if topic:
+            marker.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=(*KINDS, "clear", "watch"))
+    parser.add_argument("--project", action="append", default=[])
+    parser.add_argument("--push", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if ROOT.is_symlink() or ROOT.stat().st_uid != os.getuid() or ROOT.stat().st_mode & 0o077:
+        sys.exit("C3 requires a private alert directory.")
+    if args.action == "clear":
+        for kind in KINDS:
+            (ROOT / kind).unlink(missing_ok=True)
+    elif args.action in KINDS:
+        emit(args.action)
+    else:
+        topic = os.environ.get("C3_NTFY_TOPIC", "") if args.push else ""
+        if args.push and not re.fullmatch("[a-zA-Z0-9_-]{32,64}", topic):
+            sys.exit("Set a private random C3_NTFY_TOPIC of 32-64 characters.")
+        if not topic and not args.project:
+            sys.exit("Specify a T3 project or opt into push.")
+        with (ROOT / "monitor.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            watch(args.project, topic)
+
+
+if __name__ == "__main__":
+    main()
