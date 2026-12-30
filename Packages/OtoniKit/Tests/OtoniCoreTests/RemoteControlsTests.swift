@@ -75,7 +75,8 @@ final class RemoteControlsTests: XCTestCase {
         XCTAssertNil(DesktopMessage.displaySize(CGSize(width: CGFloat.infinity, height: 700)))
         XCTAssertEqual(DesktopMessage.displaySize(CGSize(width: 800, height: 600)), CGSize(width: 1440, height: 1080))
         XCTAssertEqual(DesktopMessage.displaySize(CGSize(width: 360, height: 720)), CGSize(width: 720, height: 1440))
-        for item: DesktopMessage in [.extend(width: 1200, height: 800), .focus(x: 0.1, y: 0.7), .samples(Data([0, 1])), .played, .speakers(false)] {
+        for item: DesktopMessage in [.duoApps, .appChoices([UUID(): "Example"]), .openOnDuo(UUID()),
+                                     .extend(width: 1200, height: 800), .focus(x: 0.1, y: 0.7), .samples(Data([0, 1])), .played, .speakers(false)] {
             let message = SessionMessage.desktop(item)
             XCTAssertEqual(try JSONDecoder().decode(SessionMessage.self, from: JSONEncoder().encode(message)), message)
         }

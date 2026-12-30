@@ -217,6 +217,32 @@ struct VoiceStreamer { static let sampleRate = 16000 }
         c.sendCamera(nil)
         precondition(SecureChannel.sent.last == .camera(jpeg: nil))
         print("Display switch retained session and camera respected backpressure")
+        let main = DisplayInfo(id: 1, name: "Main", widthPoints: 1470, heightPoints: 956, isMain: true)
+        info.supportsDuoApps = true
+        info.supportsAdaptiveDisplay = true
+        info.displays = [main, screen]
+        receive(.hostInfo(info))
+        precondition(c.onDuo)
+        let app = UUID()
+        c.desktop(.duoApps)
+        receive(.desktop(.appChoices([app: "Example"])))
+        precondition(c.appChoices?[app] == "Example")
+        c.desktop(.openOnDuo(app))
+        precondition(SecureChannel.sent.last == .desktop(.openOnDuo(app)))
+        for (w, h) in [(952, 1440), (1440, 952), (1440, 640)] {
+            c.desktop(.extend(width: w, height: h))
+            info.displays[1].widthPoints = w
+            info.displays[1].heightPoints = h
+            receive(.hostInfo(info))
+            receive(.desktop(.ready(screen.id)))
+            precondition(c.switchingDisplay && SecureChannel.sent.last == .selectDisplay(id: screen.id))
+            receive(.displaySelected(id: screen.id))
+            precondition(c.onDuo && !c.switchingDisplay && c.attempt == attempt)
+        }
+        c.selectDisplay(main)
+        receive(.displaySelected(id: main.id))
+        precondition(!c.onDuo && c.selectedDisplay == nil && c.phase == .streaming)
+        print("Duo app choice, portrait, landscape, half fold and return to main passed")
         let oldHandler = ch.onMessage
         ch.onState?(.closed(nil))
         precondition(c.retryNumber == 1)
