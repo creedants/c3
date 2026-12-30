@@ -132,6 +132,9 @@ public enum SessionMessage: Codable, Equatable, Sendable {
 
 /// Only sent after the authenticated host advertises desktop tools.
 public enum DesktopMessage: Codable, Equatable, Sendable {
+    case duoApps
+    case appChoices([UUID: String])
+    case openOnDuo(UUID)
     case frontWindow(token: UUID)
     case scrubApps(steps: Int, focus: UUID?)
     case workspaceMap(Bool)
@@ -238,6 +241,7 @@ public struct HostInfo: Codable, Equatable, Sendable {
     public var supportsAppCycle: Bool?
     public var keyboardPlatform: String?
     public var supportsAppScrub: Bool?
+    public var supportsDuoApps: Bool?
     public var supportsAdaptiveDisplay: Bool?
     public var supportsFrontWindow: Bool?
     public var attention: [String]?

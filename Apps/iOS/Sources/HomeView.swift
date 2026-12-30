@@ -176,7 +176,7 @@ struct SessionHome: View {
         }
         .onChange(of: verticalSizeClass) { _, c in
             // iPhone landscape = compact height: go full screen like a video player.
-            if c == .compact { enterByRotation() } else if fullscreen, byRotation, !horizontalFold { fullscreen = false }
+            if c == .compact { enterByRotation() } else if fullscreen, byRotation, !horizontalFold, !connection.onDuo { fullscreen = false }
         }
     }
 

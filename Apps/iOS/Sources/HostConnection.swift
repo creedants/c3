@@ -139,6 +139,8 @@ final class HostConnection: ObservableObject {
         desktop(.windowAt(token: token, x: x, y: y))
     }
 
+    @Published private(set) var appChoices: [UUID: String]?
+    var onDuo: Bool { duoDisplay != nil && selectedDisplay == duoDisplay }
     @Published private(set) var duoDisplay: UInt32?
 
     func fitFrontWindow() {
@@ -160,6 +162,8 @@ final class HostConnection: ObservableObject {
     func desktop(_ message: DesktopMessage) {
         guard hostInfo?.supportsDesktopTools == true, phase == .streaming else { return }
         if case .speakers(let enabled) = message { speakers = enabled; desktopError = nil }
+        if case .duoApps = message { appChoices = nil; desktopError = nil }
+        if case .openOnDuo = message { desktopError = nil }
         if case .extend = message { desktopError = nil }
         sendSession(.desktop(message))
     }
@@ -409,6 +413,7 @@ final class HostConnection: ObservableObject {
         focusedWindow = nil
         focusPoint = nil
         if selectedDisplay == duoDisplay { selectedDisplay = nil }
+        appChoices = nil
         duoDisplay = nil
         hostInfo = nil
         notice = nil
@@ -501,6 +506,8 @@ final class HostConnection: ObservableObject {
                 if !switchingDisplay, (0...1).contains(x), (0...1).contains(y) {
                     focusPoint = CGPoint(x: x, y: y)
                 }
+            case .appChoices(let apps):
+                if onDuo { appChoices = apps }
             case .ready(let id):
                 duoDisplay = id
                 if let display = hostInfo?.displays.first(where: { $0.id == id }) { selectDisplay(display) }

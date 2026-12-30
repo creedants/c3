@@ -426,6 +426,7 @@ final class HostController: ObservableObject {
         info.supportsWindowFocus = true
         info.supportsAppCycle = true
         info.supportsAppScrub = true
+        info.supportsDuoApps = true
         info.supportsAdaptiveDisplay = true
         info.supportsFrontWindow = true
         info.attention = alerts

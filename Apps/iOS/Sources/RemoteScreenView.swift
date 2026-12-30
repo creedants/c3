@@ -118,6 +118,11 @@ final class RemoteScreenUIView: UIView, UIScrollViewDelegate, RTCVideoViewDelega
         if let target = zoomTarget { reveal(target, center: true) }
     }
 
+    func fitDesktop() {
+        scroll.setZoomScale(1, animated: false)
+        centerContent()
+    }
+
     func pinch(_ factor: CGFloat) {
         guard focusedWindow == nil, factor.isFinite, factor > 0, let target = zoomTarget else { return }
         scroll.setZoomScale(min(5, max(1, scroll.zoomScale * factor)), animated: false)

@@ -14,12 +14,11 @@ struct FullscreenView: View {
     @AppStorage("duoAutoFit") private var autoFit = true
     @AppStorage("duoReadable") private var readable = false
     @State private var requestedSize: CGSize?
-    private var onDuo: Bool {
-        connection.duoDisplay != nil && connection.selectedDisplay == connection.duoDisplay
-    }
+    @State private var showingApps = false
+    private var onDuo: Bool { connection.onDuo }
+    @State private var viewport = CGSize.zero
     private var targetSize: CGSize? {
-        let height = split.map { $0.minY - 4 } ?? (availableSize.height - dockHeight)
-        return DesktopMessage.displaySize(CGSize(width: availableSize.width, height: height), readable: readable)
+        DesktopMessage.displaySize(viewport, readable: readable)
     }
     private var adaptiveSize: CGSize? {
         guard onDuo, connection.hostInfo?.supportsAdaptiveDisplay == true,
@@ -28,6 +27,7 @@ struct FullscreenView: View {
     }
     private func extend(_ size: CGSize) {
         requestedSize = size
+        gestureBridge.screen?.fitDesktop()
         fill = false
         windowMode = false
         connection.clearWindow()
@@ -112,6 +112,7 @@ struct FullscreenView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
             .padding(.bottom, dockHeight)
             .ignoresSafeArea(split == nil ? .container : [], edges: [.top, .horizontal])
             .frame(height: split.map { max(0, $0.minY - 4) })
@@ -162,6 +163,11 @@ struct FullscreenView: View {
             guard !Task.isCancelled, adaptiveSize == size else { return }
             extend(size)
         }
+        .onChange(of: connection.selectedDisplay) { _, _ in
+            if !onDuo { requestedSize = nil }
+            fill = false
+            gestureBridge.screen?.fitDesktop()
+        }
         .onChange(of: split != nil) { _, _ in releaseDrag() }
         .onGeometryChange(for: CGRect?.self) { $0.laptopDivision } action: { fold in
             let wasFolded = division != nil
@@ -179,6 +185,7 @@ struct FullscreenView: View {
         }) {
             optionsSheet
         }
+        .sheet(isPresented: $showingApps) { DuoAppPicker(connection: connection) }
         .sheet(isPresented: $showingMap) {
             WorkspaceBrowser(connection: connection)
         }
@@ -529,7 +536,21 @@ struct FullscreenView: View {
         if toolsAvailable {
             Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio", systemImage: "speaker.wave.2", action: toggleSound)
             if !omarchy { Toggle("Follow text field", isOn: $followField) }
-            if !omarchy, let size = targetSize {
+            if onDuo {
+                if let main = connection.hostInfo?.displays.first(where: { $0.isMain }) {
+                    Button("Back to Mac desktop", systemImage: "laptopcomputer") {
+                        showingOptions = false
+                        connection.selectDisplay(main)
+                    }.disabled(connection.switchingDisplay)
+                }
+                if connection.hostInfo?.supportsDuoApps == true {
+                    Button("Open app on Duo…", systemImage: "square.grid.2x2") {
+                        if showingOptions { closeOptions { showingApps = true } }
+                        else { showingApps = true }
+                    }.disabled(!canType)
+                }
+            }
+            if !omarchy, let size = targetSize, connection.hostInfo?.supportsAdaptiveDisplay == true || !onDuo {
                 Button(onDuo ? "Refit Duo display" : "Extend to Duo", systemImage: "display.2") {
                     showingOptions = false
                     extend(size)
@@ -1091,5 +1112,45 @@ private struct WorkspaceBrowser: View {
         .background(selected ? Palette.mint.opacity(0.12) : Color.white.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(selected ? Palette.mint : .clear))
+    }
+}
+
+private struct DuoAppPicker: View {
+    @ObservedObject var connection: HostConnection
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var expired = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let choices = connection.appChoices {
+                    let matches = choices.filter { search.isEmpty || $0.value.localizedCaseInsensitiveContains(search) }
+                        .sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
+                    List {
+                        Section {
+                            ForEach(matches, id: \.key) { item in
+                                Button(item.value) {
+                                    connection.desktop(.openOnDuo(item.key))
+                                    dismiss()
+                                }.disabled(!connection.onDuo || connection.switchingDisplay)
+                            }
+                        } header: {
+                            Text("Opens the app and moves its front window to the Duo display.")
+                        }
+                    }
+                    .searchable(text: $search, prompt: "Find Mac apps")
+                } else if expired || connection.desktopError != nil {
+                    Text(connection.desktopError ?? "Couldn’t load apps. Return to the Mac display and try again.")
+                } else { ProgressView("Loading Mac apps…") }
+            }
+            .navigationTitle("Open on Duo")
+            .toolbar { Button("Cancel") { dismiss() } }
+        }
+        .task {
+            connection.desktop(.duoApps)
+            try? await Task.sleep(for: .seconds(6))
+            expired = true
+        }
     }
 }

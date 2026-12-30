@@ -14,6 +14,8 @@ final class ClientSession: Identifiable {
     private let handshake: HostHandshake
     private var secure: SecureChannel?
     private var sound: DesktopSound?
+    private var appURLs: [UUID: URL] = [:]
+    private var openingApp: Task<Void, Never>?
     private var displayRevision = UUID()
     private var extraScreen: DuoScreen?
     private var pendingAppFocus: UUID?
@@ -139,6 +141,8 @@ final class ClientSession: Identifiable {
         case .displaySelected:
             break
         case .selectDisplay(let id):
+            openingApp?.cancel()
+            appURLs.removeAll()
             guard hostInfo().displays.contains(where: { $0.id == id }) else {
                 send(.bye(reason: "Display disconnected. Reconnect to refresh displays."))
                 return
@@ -333,6 +337,8 @@ private final class DuoScreen {
 
 private extension ClientSession {
     func stopDesktop() {
+        openingApp?.cancel()
+        appURLs.removeAll()
         pendingAppFocus = nil
         windowWatch?.cancel()
         windowWatch = nil
@@ -379,6 +385,10 @@ private extension ClientSession {
                 self.pendingAppFocus = nil
                 self.watchWindow(token: token, at: nil)
             }
+        case .duoApps:
+            MainActor.assumeIsolated { duoCommand(nil) }
+        case .openOnDuo(let key):
+            MainActor.assumeIsolated { duoCommand(key) }
         case .frontWindow(let token):
             pendingAppFocus = nil
             watchWindow(token: token, at: nil)
@@ -492,5 +502,78 @@ private extension ClientSession {
             return (number, rect)
         }
         return nil
+    }
+}
+
+// A phone can choose only an application from the current session's list.
+// No file path or launch arguments are accepted over the wire.
+private extension ClientSession {
+    @MainActor func duoCommand(_ choice: UUID?) {
+        guard let screen = extraScreen, injector.captureBounds == CGDisplayBounds(screen.id) else {
+            send(.desktop(.unavailable("Select the Duo display first.")))
+            return
+        }
+        guard let choice else {
+            let fm = FileManager.default
+            let roots = ["/Applications", "/Applications/Utilities", "/System/Applications",
+                         "/System/Applications/Utilities", fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+            var choices: [UUID: String] = [:]
+            appURLs.removeAll()
+            for root in roots {
+                let urls = try? fm.contentsOfDirectory(at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isSymbolicLinkKey], options: [.skipsHiddenFiles])
+                for url in urls ?? [] where url.pathExtension == "app" && appURLs.count < 512 {
+                    guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                          let bundle = Bundle(url: url), bundle.bundleIdentifier != Bundle.main.bundleIdentifier,
+                          bundle.executableURL != nil else { continue }
+                    let key = UUID()
+                    appURLs[key] = url
+                    choices[key] = String(url.deletingPathExtension().lastPathComponent.prefix(100))
+                }
+            }
+            send(.desktop(.appChoices(choices)))
+            return
+        }
+        guard let url = appURLs[choice] else { return }
+        appURLs.removeAll()
+        openingApp?.cancel()
+        openingApp = Task { @MainActor [weak self, weak screen] in
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            guard let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: config) else {
+                self?.send(.desktop(.unavailable("macOS could not open this app.")))
+                return
+            }
+            for _ in 0..<24 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self, let screen, screen === self.extraScreen,
+                      !app.isTerminated, self.injector.captureBounds == CGDisplayBounds(screen.id) else { return }
+                guard app.isActive else { continue }
+                let target = CGDisplayBounds(screen.id).insetBy(dx: 10, dy: 36)
+                if Self.moveWindow(app.processIdentifier, to: target) { return }
+            }
+            self?.send(.desktop(.unavailable("No movable window. Choose Back to Mac desktop to see the app.")))
+        }
+    }
+
+    static func moveWindow(_ pid: pid_t, to frame: CGRect) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var item: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &item) == .success,
+              let item, CFGetTypeID(item) == AXUIElementGetTypeID() else { return false }
+        let window = item as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.15)
+        var role: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXSubroleAttribute as CFString, &role) == .success,
+              role as? String == "AXStandardWindow" else { return false }
+        var point = frame.origin
+        var size = frame.size
+        guard let origin = AXValueCreate(.cgPoint, &point), let dimensions = AXValueCreate(.cgSize, &size) else { return false }
+        let position = kAXPositionAttribute as CFString
+        guard AXUIElementSetAttributeValue(window, position, origin) == .success else { return false }
+        AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
+        AXUIElementSetAttributeValue(window, position, origin)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        return true
     }
 }
