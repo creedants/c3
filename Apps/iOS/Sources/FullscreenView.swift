@@ -390,7 +390,10 @@ struct FullscreenView: View {
 
     private func sendKey(_ event: InputEvent) {
         guard canType, !preview else { return }
-        connection.send(event)
+        if dockControl, case .key(let key, let modifiers) = event {
+            dockControl = false
+            connection.send(.key(key: key, modifiers: modifiers.contains(.control) ? modifiers : modifiers + [.control]))
+        } else { connection.send(event) }
     }
 
     @AppStorage("fullscreenDockKeys") private var macDock = "escape,tab,enter"
@@ -481,14 +484,7 @@ struct FullscreenView: View {
                 if showingOptions { closeOptions { showingMap = true } } else { showingMap = true }
             }.disabled(!canType)
         }
-        if division == nil {
-            Button("Desktop Only", systemImage: "rectangle.expand.vertical") {
-                if showingOptions { closeOptions { desktopOnly() } } else { desktopOnly() }
-            }
-        }
         if toolsAvailable {
-            Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio", systemImage: "speaker.wave.2", action: toggleSound)
-            if !omarchy { Toggle("Follow text field", isOn: $followField) }
             if connection.hostInfo?.supportsLauncher == true {
                 Toggle("Bring front window when extending", isOn: $bringOnEntry)
                 if onDuo {
@@ -498,20 +494,7 @@ struct FullscreenView: View {
                     }
                 }
             }
-            if onDuo {
-                if let main = connection.hostInfo?.displays.first(where: { $0.isMain }) {
-                    Button("Back to Mac desktop", systemImage: "laptopcomputer") {
-                        showingOptions = false
-                        connection.selectDisplay(main)
-                    }.disabled(connection.switchingDisplay)
-                }
-                if connection.hostInfo?.supportsDuoApps == true {
-                    Button("Open app on Duo…", systemImage: "square.grid.2x2") {
-                        if showingOptions { closeOptions { choose(.apps) } }
-                        else { choose(.apps) }
-                    }.disabled(!canType)
-                }
-            }
+
             if !omarchy, let size = targetSize, connection.hostInfo?.supportsAdaptiveDisplay == true || !onDuo {
                 Button(onDuo ? "Refit Duo display" : "Extend to Duo", systemImage: "display.2") {
                     showingOptions = false
@@ -696,7 +679,7 @@ struct FullscreenView: View {
         let selected = split != nil && panel == item
         dockButton(item.icon, item.rawValue, active: selected) { choose(item) }
             .contextMenu {
-                Button(item.rawValue) { choose(item) }
+
                 if item == .keys {
                     Button("Password…") { showingPassword = true }
                     if division == nil { Button("iPhone keyboard") { typing = true } }
@@ -705,7 +688,7 @@ struct FullscreenView: View {
                 if item == .apps && onDuo && connection.hostInfo?.supportsLauncher == true {
                     Button("Bring active window to Duo") { connection.desktop(.bringFront) }
                 }
-                Button("Toolbar settings") { options() }
+                Button("Remote options") { options() }
             }
     }
 
@@ -730,27 +713,27 @@ struct FullscreenView: View {
             if split != nil, division == nil {
                 dockButton("chevron.down", "Close panel") { releaseDrag(); flatKeyboard = false }
             }
-            ForEach(panelOrder) { item in panelButton(item) }
+            ForEach(panelOrder) { item in
+                if item != .pad || split != nil || flatHeight != nil { panelButton(item) }
+            }
             soundControls
             if !working { pinnedKeys }
-            if onDuo && connection.hostInfo?.supportsLauncher == true {
-                dockButton("rectangle.on.rectangle", "Bring active window to Duo") {
-                    connection.desktop(.bringFront)
-                }.disabled(!canType)
+            if !deckPad {
+                dockButton(trackpad ? "cursorarrow.motionlines" : "hand.tap",
+                           trackpad ? "Use direct taps" : "Use trackpad input", active: trackpad) {
+                    trackpad.toggle()
+                }.contextMenu { if trackpad { Toggle("Precision pointer", isOn: $precision) } }
             }
-            dockButton(trackpad ? "cursorarrow.motionlines" : "hand.tap", "Toggle trackpad input", active: trackpad) {
-                trackpad.toggle()
-            }.contextMenu { Toggle("Precision pointer", isOn: $precision) }
             if canFocusWindow {
                 dockButton("macwindow", "Focus Window", active: windowMode, action: toggleWindowMode)
-                    .contextMenu { Button("Fit active window") { reviewFront() } }
+                    .contextMenu { if connection.hostInfo?.supportsFrontWindow == true { Button("Fit active window") { reviewFront() } } }
             }
             dockButton(canZoomOut ? "minus.magnifyingglass" : "plus.magnifyingglass",
                        "Zoom", active: canZoomOut, action: zoomAction)
-                .contextMenu { Toggle("Fill screen", isOn: $fill) }
+                .contextMenu { if split == nil && !windowMode { Toggle("Fill screen", isOn: $fill) } }
             Button("Ctrl") { dockControl.toggle() }.font(.caption.bold()).frame(width: unit, height: unit)
                 .foregroundStyle(dockControl ? Palette.mint : .white)
-            dockButton("xmark", "Exit full screen") { dismiss() }
+
         }
     }
 
@@ -760,7 +743,7 @@ struct FullscreenView: View {
         return layout {
             if !deck { handle }
             if deck || !collapsed {
-                if !working { switchAppButton }
+                if !working { switchAppButton.disabled(!canType) }
                 ScrollView(side ? .vertical : .horizontal, showsIndicators: false) { barItems(side: side) }
                 dockButton("ellipsis", "Remote options", action: options)
                     .contextMenu {
@@ -821,6 +804,10 @@ struct FullscreenView: View {
             VStack(alignment: .leading) {
                 if omarchy { deckShortcuts }
                 Text(profile + " shortcuts").font(.headline)
+                HStack {
+                    Button("Previous desktop", systemImage: "arrow.left") { desktopGesture(.previous) }
+                    Button("Next desktop", systemImage: "arrow.right") { desktopGesture(.next) }
+                }.buttonStyle(.bordered)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 134), spacing: 8)], spacing: 8) {
                     if profile == "Finder" {
                         actionTile("New folder", "⇧⌘N") { sendKey(.key(key: .character("n"), modifiers: [.command, .shift])) }
@@ -1047,6 +1034,7 @@ struct FullscreenView: View {
                 .contentShape(Circle())
         }
         .accessibilityLabel(Text(label))
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func sendShortcut(_ item: RemoteKey) {
@@ -1058,9 +1046,7 @@ struct FullscreenView: View {
             connection.clearWindow()
             openKeyboard()
         }
-        if dockControl, case .key(let key, let mods) = item.event, mods.isEmpty {
-            sendKey(.key(key: key, modifiers: [.control]))
-        } else { sendKey(item.event(omarchy: omarchy)) }
+        sendKey(item.event(omarchy: omarchy))
         dockControl = false
         Haptics.tap(.light)
     }
@@ -1076,63 +1062,59 @@ struct FullscreenView: View {
     private var optionsSheet: some View {
         NavigationStack {
             List {
-                Section("Window and display") {
-                    desktopOptions
-                    Toggle("Fill screen", isOn: $fill).disabled(windowMode)
-                    if let info = connection.hostInfo, info.supportsDisplaySelection == true, info.displays.count > 1 {
-                        NavigationLink {
-                            List(info.displays) { display in
-                                Button(display.name) { closeOptions { connection.selectDisplay(display) } }
-                            }.navigationTitle("Display")
-                        } label: { Label("Display", systemImage: "display") }
+                Section {
+                    if onDuo {
+                        Button("Back to Mac desktop", systemImage: "laptopcomputer") {
+                            closeOptions { backToMac() }
+                        }.disabled(connection.switchingDisplay)
                     }
-                }
-                Section("Keyboard and pointer") {
-                    Toggle("Swipe typing", isOn: $swipeTyping)
-                    Picker("Keyboard layout", selection: $layout) {
-                        ForEach(LaptopLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    if canType && !preview {
+                        Button("Password…", systemImage: "key") { closeOptions { showingPassword = true } }
                     }
-                    Toggle("Trackpad input", isOn: $trackpad)
-                }
-                Section("Controls") {
-                    Button("Password…", systemImage: "key") {
-                        closeOptions { showingPassword = true }
-                    }.disabled(!canType || preview)
-                    if omarchy {
-                        Button("Omarchy menu", systemImage: "square.grid.2x2") {
-                            closeOptions { sendShortcut(.spotlight) }
-                        }.disabled(!canType)
-                        Button("Open terminal", systemImage: "terminal") {
-                            closeOptions { sendKey(.key(key: .named(.return), modifiers: [.superKey])) }
-                        }.disabled(!canType)
-                    } else {
-                        Button("Ask Skyfall (⌃Space)", systemImage: "sparkles") {
-                            closeOptions { sendShortcut(.skyfall) }
-                        }.disabled(!canType)
+                    if toolsAvailable {
+                        Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio",
+                               systemImage: connection.speakers ? "speaker.slash" : "speaker.wave.2", action: toggleSound)
                     }
-                    Toggle("Precision pointer", isOn: $precision)
-                    if flatHeight != nil {
-                        Button("iPhone keyboard", systemImage: "iphone") {
-                            closeOptions { if canType { typing = true } }
-                        }.disabled(!canType)
-                    }
-                    Toggle("Control for next key", isOn: $dockControl).disabled(!canType)
-                    NavigationLink {
-                        moreKeys
-                    } label: { Label("More keys", systemImage: "keyboard") }
-                    .disabled(!canType)
-                    Button("Previous desktop", systemImage: "arrow.left") {
-                        closeOptions { desktopGesture(.previous) }
-                    }.disabled(!canType)
-                    Button("Next desktop", systemImage: "arrow.right") {
-                        closeOptions { desktopGesture(.next) }
-                    }.disabled(!canType)
                 }
                 Section {
                     NavigationLink {
-                        shortcutSettings
-                    } label: { Label("Customize toolbar", systemImage: "slider.horizontal.3") }
-                    Button("Hide toolbar", systemImage: "chevron.down") { closeOptions { desktopOnly() } }
+                        List {
+                            desktopOptions
+                            if split == nil && !windowMode { Toggle("Fill screen", isOn: $fill) }
+                            if let info = connection.hostInfo, info.supportsDisplaySelection == true, info.displays.count > 1 {
+                                Section("Displays") {
+                                    ForEach(info.displays) { display in
+                                        Button(display.name) { closeOptions { connection.selectDisplay(display) } }
+                                            .disabled(connection.switchingDisplay || (connection.selectedDisplay.map { $0 == display.id } ?? display.isMain))
+                                    }
+                                }
+                            }
+                        }.navigationTitle("Windows & displays")
+                    } label: { Label("Windows & displays", systemImage: "display.2") }
+                    NavigationLink {
+                        List {
+                            if flatHeight != nil || division != nil {
+                                Picker("Keyboard layout", selection: $layout) {
+                                    ForEach(LaptopLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                                }
+                                Toggle("Swipe typing", isOn: $swipeTyping)
+                                if division == nil {
+                                    Button("iPhone keyboard", systemImage: "iphone") {
+                                        closeOptions { typing = true }
+                                    }.disabled(!canType)
+                                }
+                            }
+                            if !deckPad { Toggle("Trackpad input", isOn: $trackpad) }
+                            if trackpad || deckPad { Toggle("Precision pointer", isOn: $precision) }
+                            if !omarchy && toolsAvailable { Toggle("Follow text field", isOn: $followField) }
+                        }.navigationTitle("Keyboard & pointer")
+                    } label: { Label("Keyboard & pointer", systemImage: "keyboard") }
+                    NavigationLink { shortcutSettings } label: { Label("Customize toolbar", systemImage: "slider.horizontal.3") }
+                }
+                Section {
+                    if division == nil {
+                        Button("Desktop only", systemImage: "rectangle.expand.vertical") { closeOptions { desktopOnly() } }
+                    }
                     Button("Exit full screen", systemImage: "xmark") { closeOptions { dismiss() } }
                 } footer: {
                     Text(optionsStatus).monospacedDigit()
@@ -1151,16 +1133,6 @@ struct FullscreenView: View {
         .presentationBackground(Color(white: 0.075))
         .preferredColorScheme(.dark)
         .tint(Palette.mint)
-    }
-
-    private var moreKeys: some View {
-        List {
-            Button("Shift + Tab") { closeOptions { sendKey(.key(key: .named(.tab), modifiers: [.shift])) } }
-            Button("Shift + Enter") { closeOptions { sendKey(.key(key: .named(.return), modifiers: [.shift])) } }
-            ForEach(RemoteKey.allCases.filter { !omarchy || $0 != .skyfall }, id: \.self) { key in
-                Button(key.accessibleTitle(omarchy: omarchy)) { closeOptions { sendShortcut(key) } }
-            }
-        }.navigationTitle("More keys")
     }
 
     private func tool(_ icon: String, _ label: String, active: Bool = false,

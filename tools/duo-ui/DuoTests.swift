@@ -31,6 +31,30 @@ final class DuoTests: XCTestCase {
         XCTAssertTrue(apps.isHittable)
     }
 
+    @MainActor func testToolbarAndMenu() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-C3Preview", "fullscreen", "-DuoFixture"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Apps"].waitForExistence(timeout: 10))
+        for (name, text) in [("Trackpad", "Tap to click · Hold to drag"),
+                             ("Shortcuts", "General shortcuts"), ("Agents", "No recent alerts")] {
+            app.buttons[name].tap()
+            XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 3), name)
+        }
+        app.buttons["Keyboard"].tap()
+        XCTAssertTrue(app.buttons["Enter"].waitForExistence(timeout: 3))
+        app.buttons["Remote options"].tap()
+        XCTAssertTrue(app.buttons["Windows & displays"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Desktop only"].exists)
+        XCTAssertFalse(app.buttons["Hide toolbar"].exists)
+        app.buttons["Keyboard & pointer"].tap()
+        XCTAssertTrue(app.switches["Swipe typing"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["iPhone keyboard"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Customize toolbar"].tap()
+        XCTAssertTrue(app.staticTexts["Size"].waitForExistence(timeout: 3))
+    }
+
     func testWindowSelectionAndClose() {
         let app = XCUIApplication()
         app.launchArguments = ["-C3Preview", "fullscreen", "-DuoFixture"]
