@@ -58,7 +58,7 @@ final class DuoTests: XCTestCase {
         app.buttons["Keyboard & pointer"].tap()
         XCTAssertTrue(app.switches["Swipe typing"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["iPhone keyboard"].exists)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Back"].tap()
         app.buttons["Customize toolbar"].tap()
         XCTAssertTrue(app.staticTexts["Size"].waitForExistence(timeout: 3))
     }
