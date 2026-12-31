@@ -186,6 +186,10 @@ struct FullscreenView: View {
             optionsSheet
         }
         .onChange(of: connection.switchingDisplay) { _, busy in
+            if !busy, fitOnReturn, !onDuo {
+                fitOnReturn = false
+                reviewFront()
+            }
             guard !busy, bringAfterSwitch, onDuo else { return }
             bringAfterSwitch = false
             if connection.hostInfo?.supportsLauncher == true { connection.desktop(.bringFront) }
@@ -212,7 +216,17 @@ struct FullscreenView: View {
             VStack {
                 AttentionBanner(connection: connection) { reviewFront() }
                 if let error = playbackError ?? connection.desktopError ?? audio.voiceError {
-                    Text(error).font(.caption).padding(8).background(.regularMaterial, in: Capsule())
+                    HStack {
+                        Text(error).font(.caption)
+                        if onDuo && connection.windowMoveFailed {
+                            Button("View on Mac") { fitOnReturn = true; backToMac() }
+                                .disabled(connection.switchingDisplay)
+                        }
+                        if connection.desktopError != nil {
+                            Button("Dismiss", systemImage: "xmark") { connection.dismissDesktopError() }
+                                .labelStyle(.iconOnly)
+                        }
+                    }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }.padding(.top, dockInsets.top + 8)
         }
@@ -467,39 +481,16 @@ struct FullscreenView: View {
             if showingOptions { closeOptions { switchApp(sameApp: true) } }
             else { switchApp(sameApp: true) }
         }.disabled(!canType || pointer.dragging)
-        if connection.hostInfo?.supportsFrontWindow == true {
-            Button("Fit active window", systemImage: "macwindow.on.rectangle") {
-                showingOptions = false
-                reviewFront()
-            }.disabled(!canType)
-        }
         if canFocusWindow {
             Toggle("Focus Window", systemImage: "macwindow", isOn: Binding(
                 get: { windowMode }, set: { if $0 != windowMode { toggleWindowMode() } }
             ))
         }
-        if connection.hostInfo?.supportsWorkspaceMap == true {
-            Button("Workspaces and windows", systemImage: "square.grid.2x2") {
-                releaseDrag()
-                if showingOptions { closeOptions { showingMap = true } } else { showingMap = true }
-            }.disabled(!canType)
-        }
         if toolsAvailable {
             if connection.hostInfo?.supportsLauncher == true {
                 Toggle("Bring front window when extending", isOn: $bringOnEntry)
-                if onDuo {
-                    Button("Bring active window to Duo", systemImage: "macwindow") {
-                        showingOptions = false
-                        connection.desktop(.bringFront)
-                    }
-                }
             }
-
-            if !omarchy, let size = targetSize, connection.hostInfo?.supportsAdaptiveDisplay == true || !onDuo {
-                Button(onDuo ? "Refit Duo display" : "Extend to Duo", systemImage: "display.2") {
-                    showingOptions = false
-                    extend(size)
-                }.disabled(connection.switchingDisplay)
+            if !omarchy {
                 if connection.hostInfo?.supportsAdaptiveDisplay == true {
                     Toggle("Fit Duo on fold and rotation", isOn: $autoFit)
                     Toggle("Larger text on Duo", isOn: $readable)
@@ -932,6 +923,7 @@ struct FullscreenView: View {
         .onDisappear { launchError = nil; if omarchy { connection.desktop(.workspaceMap(false)) } }
     }
 
+    @State private var fitOnReturn = false
     private func backToMac() {
         guard let display = connection.hostInfo?.displays.first(where: { $0.isMain }) else { return }
         sheetPanel = nil
@@ -1059,10 +1051,34 @@ struct FullscreenView: View {
         showingOptions = false
     }
 
+    @ViewBuilder private var quickLinks: some View {
+        if toolsAvailable && !omarchy, let size = targetSize,
+           !onDuo || connection.hostInfo?.supportsAdaptiveDisplay == true {
+            Button(onDuo ? "Refit Duo display" : "Extend to Duo", systemImage: "display.2") {
+                closeOptions { extend(size) }
+            }.disabled(connection.switchingDisplay)
+        }
+        if connection.hostInfo?.supportsWorkspaceMap == true {
+            Button("Workspaces and windows", systemImage: "square.grid.2x2") {
+                closeOptions { showingMap = true }
+            }.disabled(!canType)
+        }
+        if onDuo && connection.hostInfo?.supportsLauncher == true {
+            Button("Bring active window to Duo", systemImage: "rectangle.on.rectangle") {
+                closeOptions { connection.desktop(.bringFront) }
+            }.disabled(!canType)
+        }
+        if connection.hostInfo?.supportsFrontWindow == true {
+            Button("Fit active window", systemImage: "macwindow") { closeOptions { reviewFront() } }
+                .disabled(!canType)
+        }
+    }
+
     private var optionsSheet: some View {
         NavigationStack {
             List {
-                Section {
+                Section("Quick actions") {
+                    quickLinks
                     if onDuo {
                         Button("Back to Mac desktop", systemImage: "laptopcomputer") {
                             closeOptions { backToMac() }

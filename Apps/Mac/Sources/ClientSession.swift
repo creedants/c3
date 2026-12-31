@@ -584,17 +584,31 @@ private extension ClientSession {
                 reply(selection == nil ? nil : "Select the Duo display again.")
                 return
             }
-            for _ in 0..<16 {
+            var matchedDisplay = false
+            for step in 0..<16 {
                 try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled, target === extraScreen else { return }
                 let bounds = CGDisplayBounds(target.id)
-                guard injector.captureBounds == bounds, app.isActive else { continue }
+                guard injector.captureBounds == bounds else { continue }
+                matchedDisplay = true
+                if !app.isActive {
+                    if step == 0 || step == 5 {
+                        app.unhide()
+                        app.activate(options: [])
+                        if let window = selection?.1 {
+                            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                        }
+                    }
+                    continue
+                }
                 if Self.moveWindow(app.processIdentifier, to: bounds.insetBy(dx: 10, dy: 36), selected: selection?.1) {
                     reply(nil)
                     return
                 }
             }
-            reply("Couldn’t bring this window to Duo. Check for full screen or a dialog on the Mac.")
+            if !matchedDisplay { reply("Duo changed size. Refit the display and try again.") }
+            else if !app.isActive { reply("macOS didn’t activate the selected app.") }
+            else { reply("C3 couldn’t verify a movable window on Duo.") }
         }
     }
 
@@ -732,7 +746,9 @@ private extension ClientSession {
         var size = frame.size
         guard let origin = AXValueCreate(.cgPoint, &point), let dimensions = AXValueCreate(.cgSize, &size) else { return false }
         let position = kAXPositionAttribute as CFString
-        guard AXUIElementSetAttributeValue(window, position, origin) == .success else { return false }
+        // A large window may be constrained to its old monitor until resized.
+        // Retry positioning after sizing even if the first placement was rejected.
+        AXUIElementSetAttributeValue(window, position, origin)
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
         AXUIElementSetAttributeValue(window, position, origin)
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -741,6 +757,11 @@ private extension ClientSession {
               read(window, kAXMinimizedAttribute) as? Bool != true else { return false }
         guard let value = read(window, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
               AXValueGetValue(value as! AXValue, .cgPoint, &point) else { return false }
-        return frame.insetBy(dx: -10, dy: -36).contains(point)
+        guard let extent = read(window, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(),
+              AXValueGetValue(extent as! AXValue, .cgSize, &size) else { return false }
+        let display = frame.insetBy(dx: -10, dy: -36)
+        let overlap = display.intersection(CGRect(origin: point, size: size))
+        return !overlap.isNull && overlap.width >= min(display.width, size.width) * 0.6 &&
+            overlap.height >= min(display.height, size.height) * 0.6
     }
 }

@@ -53,6 +53,7 @@ final class DuoTests: XCTestCase {
         XCTAssertTrue(app.buttons["Enter"].waitForExistence(timeout: 3))
         app.buttons["Remote options"].tap()
         XCTAssertTrue(app.buttons["Windows & displays"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Bring active window to Duo"].exists)
         XCTAssertFalse(app.buttons["Desktop only"].exists)
         XCTAssertFalse(app.buttons["Hide toolbar"].exists)
         app.buttons["Keyboard & pointer"].tap()

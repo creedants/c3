@@ -118,7 +118,11 @@ final class HostConnection: ObservableObject {
     }
 
     @Published private(set) var speakers = false
-    @Published private(set) var desktopError: String?
+    @Published private(set) var windowMoveFailed = false
+    func dismissDesktopError() { desktopError = nil; windowMoveFailed = false }
+    @Published private(set) var desktopError: String? {
+        didSet { if desktopError == nil { windowMoveFailed = false } }
+    }
     @Published private(set) var focusPoint: CGPoint?
     @Published private(set) var focusedWindow: CGRect?
     private var windowToken: UUID?
@@ -228,6 +232,7 @@ final class HostConnection: ObservableObject {
               hostInfo?.displays.contains(display) == true else { return }
         guard !switchingDisplay else { return }
         clearWindow()
+        dismissDesktopError()
         selectedDisplay = display.isMain ? nil : display.id
         if hostInfo?.supportsLiveSwitch == true, phase == .streaming {
             switchingDisplay = true
@@ -570,6 +575,7 @@ final class HostConnection: ObservableObject {
                 actionToken = nil
                 pendingWindow = nil
                 desktopError = error
+                windowMoveFailed = error != nil && !closingChoice && onDuo
                 if error == nil {
                     if closingChoice { appChoices?.removeValue(forKey: id) }
                     else { activeChoice = id }
