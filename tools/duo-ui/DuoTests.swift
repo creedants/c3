@@ -12,7 +12,7 @@ final class DuoTests: XCTestCase {
             device.orientation = orientation
         }
         hinge.angle = .pi
-        device.orientation = .portrait
+        device.orientation = .landscapeLeft
         let app = XCUIApplication()
         // No synthetic division. Exercise the SDK's reserved region directly.
         app.launchArguments = ["-C3Preview", "fullscreen", "-preferLaptopKeyboard", "NO"]
@@ -20,14 +20,22 @@ final class DuoTests: XCTestCase {
         let apps = app.buttons["Apps"]
         XCTAssertTrue(apps.waitForExistence(timeout: 10))
         hinge.angle = .pi / 2
-        let middle = app.frame.midY
-        let folded = NSPredicate(format: "frame.origin.y > %f AND frame.origin.y < %f", middle - 50, middle + 100)
-        let reached = expectation(for: folded, evaluatedWith: apps)
-        wait(for: [reached], timeout: 6)
+        func eventually(_ matches: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(6)
+            repeat {
+                if matches() { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            } while Date() < deadline
+            return false
+        }
+        XCTAssertTrue(eventually {
+            let frame = app.frame
+            let y = apps.frame.minY
+            return frame.height > frame.width && y > frame.midY - 50 && y < frame.midY + 100
+        })
         hinge.angle = .pi
-        device.orientation = .landscapeLeft
-        let rotated = expectation(for: NSPredicate(format: "frame.size.width > frame.size.height"), evaluatedWith: app)
-        wait(for: [rotated], timeout: 6)
+        device.orientation = .portrait
+        XCTAssertTrue(eventually { let win = app.windows.firstMatch.frame; return win.width > win.height })
         XCTAssertTrue(apps.isHittable)
     }
 
