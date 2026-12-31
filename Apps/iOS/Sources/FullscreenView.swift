@@ -164,7 +164,7 @@ struct FullscreenView: View {
             extend(size)
         }
         .onChange(of: connection.selectedDisplay) { _, _ in
-            if !onDuo { requestedSize = nil }
+            if !onDuo { requestedSize = nil; bringAfterSwitch = false }
             fill = false
             gestureBridge.screen?.fitDesktop()
         }
@@ -733,6 +733,11 @@ struct FullscreenView: View {
             ForEach(panelOrder) { item in panelButton(item) }
             soundControls
             if !working { pinnedKeys }
+            if onDuo && connection.hostInfo?.supportsLauncher == true {
+                dockButton("rectangle.on.rectangle", "Bring active window to Duo") {
+                    connection.desktop(.bringFront)
+                }.disabled(!canType)
+            }
             dockButton(trackpad ? "cursorarrow.motionlines" : "hand.tap", "Toggle trackpad input", active: trackpad) {
                 trackpad.toggle()
             }.contextMenu { Toggle("Precision pointer", isOn: $precision) }
@@ -870,7 +875,9 @@ struct FullscreenView: View {
                             Button("Back to Mac") { backToMac() }
                         }.buttonStyle(.bordered)
                     }
-                    if let launchError { Text(launchError).font(.footnote).foregroundStyle(.secondary) }
+                    if let message = launchError ?? connection.desktopError {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if let choices = connection.appChoices {
                         ForEach([true, false], id: \.self) { windows in
                             let entries = choices.filter { $0.value.hasPrefix("▣ ") == windows }
@@ -908,6 +915,9 @@ struct FullscreenView: View {
             if omarchy { connection.desktop(.workspaceMap(true)) }
             else if connection.hostInfo?.supportsLauncher == true { connection.desktop(.launcher) }
             else if onDuo { connection.desktop(.duoApps) }
+        }
+        .onChange(of: connection.switchingDisplay) { _, busy in
+            if !busy, connection.hostInfo?.supportsLauncher == true { connection.desktop(.launcher) }
         }
         .onDisappear { launchError = nil; if omarchy { connection.desktop(.workspaceMap(false)) } }
     }

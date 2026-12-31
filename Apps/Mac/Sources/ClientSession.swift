@@ -142,9 +142,13 @@ final class ClientSession: Identifiable {
         case .displaySelected:
             break
         case .selectDisplay(let id):
-            openingApp?.cancel()
-            windowChoices.removeAll()
-            appURLs.removeAll()
+            // A geometry change reselects the same display. Its app panel may
+            // already be visible and still owns the current selection tokens.
+            if id != extraScreen?.id {
+                openingApp?.cancel()
+                windowChoices.removeAll()
+                appURLs.removeAll()
+            }
             guard hostInfo().displays.contains(where: { $0.id == id }) else {
                 send(.bye(reason: "Display disconnected. Reconnect to refresh displays."))
                 return
@@ -593,7 +597,10 @@ private extension ClientSession {
             }
             return
         }
-        guard let url = appURLs[choice] else { return }
+        guard let url = appURLs[choice] else {
+            send(.desktop(.unavailable("This selection expired. Reopen Apps to refresh.")))
+            return
+        }
         windowChoices.removeAll()
         appURLs.removeAll()
         openingApp?.cancel()
