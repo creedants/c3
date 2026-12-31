@@ -234,6 +234,24 @@ struct VoiceStreamer { static let sampleRate = 16000 }
         c.desktop(.duoApps)
         receive(.desktop(.appChoices([app: "Example"])))
         precondition(c.appChoices?[app] == "Example")
+        info.supportsWindowActions = true
+        receive(.hostInfo(info))
+        receive(.desktop(.appChoices([app: "▣ Test · 1"])))
+        c.windowAction(app, close: false)
+        guard case .desktop(.windowAction(_, false, let action)) = SecureChannel.sent.last else { fatalError() }
+        receive(.desktop(.windowReply(token: UUID(), error: nil)))
+        precondition(c.pendingWindow == app && c.activeChoice == nil)
+        receive(.desktop(.windowReply(token: action, error: nil)))
+        precondition(c.pendingWindow == nil && c.activeChoice == app)
+        c.windowAction(app, close: true)
+        guard case .desktop(.windowAction(_, true, let close)) = SecureChannel.sent.last else { fatalError() }
+        receive(.desktop(.windowReply(token: close, error: "Save prompt")))
+        precondition(c.appChoices?[app] != nil && c.desktopError == "Save prompt")
+        c.windowAction(app, close: true)
+        guard case .desktop(.windowAction(_, true, let retry)) = SecureChannel.sent.last else { fatalError() }
+        receive(.desktop(.windowReply(token: retry, error: nil)))
+        precondition(c.appChoices?[app] == nil && c.desktopError == nil)
+        print("Window confirmation, stale replies, save prompt and close passed")
         c.desktop(.openOnDuo(app))
         precondition(SecureChannel.sent.last == .desktop(.openOnDuo(app)))
         for (w, h) in [(952, 1440), (1440, 952), (1440, 640)] {

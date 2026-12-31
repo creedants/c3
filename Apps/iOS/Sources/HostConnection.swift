@@ -79,6 +79,19 @@ final class HostConnection: ObservableObject {
     init(host: PairedHost, identity: ClientIdentity) {
         self.host = host
         self.identity = identity
+        #if DEBUG && targetEnvironment(simulator)
+        if host.id == "preview", ProcessInfo.processInfo.arguments.contains("-DuoFixture") {
+            var info = HostInfo(hostName: "Test Mac", displays: [.init(id: 7, name: "Duo", widthPoints: 1440, heightPoints: 900, isMain: false)], chatGPTInstalled: false, permissions: .init(screenRecording: true, accessibility: true))
+            info.supportsLauncher = true
+            info.supportsWindowActions = true
+            info.supportsDesktopTools = true
+            hostInfo = info
+            selectedDisplay = 7
+            duoDisplay = 7
+            phase = .streaming
+            appChoices = [UUID(): "▣ Test Editor · 1", UUID(): "▣ Test Finder · 1"]
+        }
+        #endif
         videoSink.onNeedsKeyframe = { [weak self] in self?.sendSession(.requestKeyframe) }
     }
 
@@ -140,6 +153,34 @@ final class HostConnection: ObservableObject {
     }
 
     @Published private(set) var appIcons: [UUID: Data] = [:]
+    @Published private(set) var pendingWindow: UUID?
+    @Published private(set) var activeChoice: UUID?
+    private var actionToken: UUID?
+    private var closingChoice = false
+
+    func windowAction(_ id: UUID, close: Bool) {
+        guard pendingWindow == nil, phase == .streaming, !switchingDisplay,
+              let name = appChoices?[id], !close || name.hasPrefix("▣ ") else { return }
+        guard hostInfo?.supportsWindowActions == true else {
+            if !close { desktop(.openOnDuo(id)) }
+            return
+        }
+        let token = UUID()
+        closingChoice = close
+        actionToken = token
+        pendingWindow = id
+        activeChoice = nil
+        desktopError = nil
+        desktop(.windowAction(id: id, close: close, token: token))
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, self.actionToken == token else { return }
+            self.actionToken = nil
+            self.pendingWindow = nil
+            self.desktopError = "Mac did not confirm. Refresh Apps before trying again."
+        }
+    }
+
     @Published private(set) var appChoices: [UUID: String]?
     var onDuo: Bool { duoDisplay != nil && selectedDisplay == duoDisplay }
     @Published private(set) var duoDisplay: UInt32?
@@ -162,6 +203,17 @@ final class HostConnection: ObservableObject {
 
     func desktop(_ message: DesktopMessage) {
         guard hostInfo?.supportsDesktopTools == true, phase == .streaming else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if host.id == "preview" {
+            if case .windowAction(_, _, let token) = message {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    handle(.desktop(.windowReply(token: token, error: nil)))
+                }
+            }
+            return
+        }
+        #endif
         if case .speakers(let enabled) = message { speakers = enabled; desktopError = nil }
         if case .launcher = message { appChoices = nil; appIcons = [:]; desktopError = nil }
         if case .bringFront = message { desktopError = nil }
@@ -416,6 +468,9 @@ final class HostConnection: ObservableObject {
         focusedWindow = nil
         focusPoint = nil
         if selectedDisplay == duoDisplay { selectedDisplay = nil }
+        actionToken = nil
+        pendingWindow = nil
+        activeChoice = nil
         appIcons = [:]
         appChoices = nil
         duoDisplay = nil
@@ -509,6 +564,15 @@ final class HostConnection: ObservableObject {
             case .focus(let x, let y):
                 if !switchingDisplay, (0...1).contains(x), (0...1).contains(y) {
                     focusPoint = CGPoint(x: x, y: y)
+                }
+            case .windowReply(let token, let error):
+                guard actionToken == token, let id = pendingWindow else { return }
+                actionToken = nil
+                pendingWindow = nil
+                desktopError = error
+                if error == nil {
+                    if closingChoice { appChoices?.removeValue(forKey: id) }
+                    else { activeChoice = id }
                 }
             case .appChoices(let apps):
                 if onDuo || hostInfo?.supportsLauncher == true { appChoices = apps }

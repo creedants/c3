@@ -392,6 +392,8 @@ private extension ClientSession {
                 self.pendingAppFocus = nil
                 self.watchWindow(token: token, at: nil)
             }
+        case .windowAction(let id, let close, let token):
+            MainActor.assumeIsolated { performWindowAction(id, close: close, token: token) }
         case .launcher:
             MainActor.assumeIsolated { duoCommand(nil, icons: true) }
         case .bringFront:
@@ -527,6 +529,75 @@ private extension ClientSession {
 // A phone can choose only an application from the current session's list.
 // No file path or launch arguments are accepted over the wire.
 private extension ClientSession {
+    @MainActor func performWindowAction(_ id: UUID, close: Bool, token: UUID) {
+        func reply(_ error: String?) { send(.desktop(.windowReply(token: token, error: error))) }
+        let selection = windowChoices[id]
+        let url = appURLs[id]
+        guard selection != nil || (!close && url != nil) else {
+            reply("Selection expired. Refresh Apps and try again.")
+            return
+        }
+        openingApp?.cancel()
+        let target = extraScreen.flatMap { injector.captureBounds == CGDisplayBounds($0.id) ? $0 : nil }
+        openingApp = Task { @MainActor [weak self, weak target] in
+            guard let self, !Task.isCancelled else { return }
+            let app: NSRunningApplication
+            if let (running, window) = selection, !running.isTerminated {
+                app = running
+                AXUIElementSetMessagingTimeout(window, 0.2)
+                var pid: pid_t = 0
+                guard AXUIElementGetPid(window, &pid) == .success, pid == running.processIdentifier else {
+                    reply("Window no longer available. Refresh Apps.")
+                    return
+                }
+                running.unhide()
+                running.activate(options: [])
+                if close {
+                    var button: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success,
+                          let button, CFGetTypeID(button) == AXUIElementGetTypeID(),
+                          AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success else {
+                        reply("macOS could not close this window.")
+                        return
+                    }
+                    for _ in 0..<10 {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard !Task.isCancelled else { return }
+                        var role: CFTypeRef?
+                        if running.isTerminated || AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
+                            windowChoices.removeValue(forKey: id)
+                            reply(nil)
+                            return
+                        }
+                    }
+                    reply("Window still open. Check for a save prompt on the Mac.")
+                    return
+                }
+            } else if !close, let url, let opened = try? await NSWorkspace.shared.openApplication(at: url, configuration: .init()) {
+                app = opened
+            } else {
+                reply("App or window unavailable. Refresh Apps.")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard let target else {
+                reply(selection == nil ? nil : "Select the Duo display again.")
+                return
+            }
+            for _ in 0..<16 {
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, target === extraScreen else { return }
+                let bounds = CGDisplayBounds(target.id)
+                guard injector.captureBounds == bounds, app.isActive else { continue }
+                if Self.moveWindow(app.processIdentifier, to: bounds.insetBy(dx: 10, dy: 36), selected: selection?.1) {
+                    reply(nil)
+                    return
+                }
+            }
+            reply("Couldn’t bring this window to Duo. Check for full screen or a dialog on the Mac.")
+        }
+    }
+
     @MainActor func duoCommand(_ choice: UUID?, icons: Bool = false) {
         let screen = extraScreen.flatMap { injector.captureBounds == CGDisplayBounds($0.id) ? $0 : nil }
         guard let choice else {
@@ -664,7 +735,10 @@ private extension ClientSession {
         guard AXUIElementSetAttributeValue(window, position, origin) == .success else { return false }
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
         AXUIElementSetAttributeValue(window, position, origin)
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        guard let focused = read(app, kAXFocusedWindowAttribute), CFEqual(focused, window),
+              read(window, kAXMinimizedAttribute) as? Bool != true else { return false }
         guard let value = read(window, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
               AXValueGetValue(value as! AXValue, .cgPoint, &point) else { return false }
         return frame.insetBy(dx: -10, dy: -36).contains(point)

@@ -844,12 +844,12 @@ struct FullscreenView: View {
         }.disabled(!canType)
     }
 
+    @State private var closingWindow: UUID?
     private func launch(_ id: UUID) {
         connection.clearWindow()
-        connection.desktop(.openOnDuo(id))
+        launchError = nil
+        connection.windowAction(id, close: false)
         Haptics.tap(.light)
-        sheetPanel = nil
-        panel = .pad
     }
 
     private var appsPanel: some View {
@@ -875,7 +875,11 @@ struct FullscreenView: View {
                             Button("Back to Mac") { backToMac() }
                         }.buttonStyle(.bordered)
                     }
-                    if let message = launchError ?? connection.desktopError {
+                    Button("Refresh Apps", systemImage: "arrow.clockwise") {
+                        launchError = nil
+                        connection.desktop(.launcher)
+                    }.disabled(connection.pendingWindow != nil || connection.hostInfo?.supportsLauncher != true)
+                    if let message = connection.desktopError ?? launchError {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
                     }
                     if let choices = connection.appChoices {
@@ -886,6 +890,7 @@ struct FullscreenView: View {
                                 Text(windows ? "Windows" : "Applications").font(.headline)
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: windows ? 150 : 96))]) {
                                     ForEach(entries, id: \.key) { entry in
+                                        VStack(spacing: 0) {
                                         Button { launch(entry.key) } label: {
                                             VStack(spacing: 5) {
                                                 if let data = connection.appIcons[entry.key], let image = UIImage(data: data) {
@@ -898,8 +903,17 @@ struct FullscreenView: View {
                                                     .font(.caption).lineLimit(1)
                                             }
                                             .frame(maxWidth: .infinity).padding(.vertical, 8)
-                                            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                                            .background(connection.activeChoice == entry.key ? Palette.mint.opacity(0.23) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
                                         }.buttonStyle(.plain)
+                                        .accessibilityLabel(entry.value.replacingOccurrences(of: "▣ ", with: ""))
+                                        if connection.pendingWindow == entry.key { ProgressView() }
+                                        if connection.activeChoice == entry.key { Text("Selected").font(.caption).foregroundStyle(Palette.mint) }
+                                        if windows && connection.hostInfo?.supportsWindowActions == true {
+                                            Button(role: .destructive) { closingWindow = entry.key } label: {
+                                                Label("Close", systemImage: "xmark.circle").font(.caption).frame(minHeight: 44)
+                                            }.accessibilityLabel("Close " + String(entry.value.dropFirst(2)))
+                                        }
+                                        }.disabled(connection.pendingWindow != nil)
                                     }
                                 }
                             }
@@ -911,13 +925,22 @@ struct FullscreenView: View {
             }.padding(8)
         }
         .disabled(!canType)
+        .alert("Close window?", isPresented: Binding(get: { closingWindow != nil }, set: { if !$0 { closingWindow = nil } }), presenting: closingWindow) { id in
+            Button("Cancel", role: .cancel) {}
+            Button("Close window", role: .destructive) {
+                launchError = nil
+                connection.windowAction(id, close: true)
+            }
+        } message: { id in
+            Text(connection.appChoices?[id] ?? "Window unavailable")
+        }
         .onAppear {
             if omarchy { connection.desktop(.workspaceMap(true)) }
             else if connection.hostInfo?.supportsLauncher == true { connection.desktop(.launcher) }
             else if onDuo { connection.desktop(.duoApps) }
         }
         .onChange(of: connection.switchingDisplay) { _, busy in
-            if !busy, connection.hostInfo?.supportsLauncher == true { connection.desktop(.launcher) }
+            if !busy, connection.pendingWindow == nil, connection.hostInfo?.supportsLauncher == true { connection.desktop(.launcher) }
         }
         .onDisappear { launchError = nil; if omarchy { connection.desktop(.workspaceMap(false)) } }
     }
@@ -1213,6 +1236,11 @@ struct FullscreenView: View {
 // Use the local frame so safe-area insets and an off-center hinge are respected.
 extension GeometryProxy {
     var laptopDivision: CGRect? {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-DuoFixture") {
+            return CGRect(x: 0, y: size.height / 2, width: size.width, height: 1)
+        }
+        #endif
         #if compiler(>=6.4)
         if #available(iOS 27.1, *) {
             return reservedRegions(kind: .division).first { region in

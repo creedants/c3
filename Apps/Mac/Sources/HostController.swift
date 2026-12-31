@@ -440,6 +440,7 @@ final class HostController: ObservableObject {
         info.supportsWindowFocus = true
         info.supportsAppCycle = true
         info.supportsAppScrub = true
+        info.supportsWindowActions = true
         info.supportsLauncher = true
         info.actionProfile = profile
         info.supportsDuoApps = true

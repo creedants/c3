@@ -132,6 +132,8 @@ public enum SessionMessage: Codable, Equatable, Sendable {
 
 /// Only sent after the authenticated host advertises desktop tools.
 public enum DesktopMessage: Codable, Equatable, Sendable {
+    case windowAction(id: UUID, close: Bool, token: UUID)
+    case windowReply(token: UUID, error: String?)
     case launcher
     case appIcons([UUID: Data])
     case bringFront
@@ -244,6 +246,7 @@ public struct HostInfo: Codable, Equatable, Sendable {
     public var supportsAppCycle: Bool?
     public var keyboardPlatform: String?
     public var supportsAppScrub: Bool?
+    public var supportsWindowActions: Bool?
     public var supportsLauncher: Bool?
     public var actionProfile: String?
     public var supportsDuoApps: Bool?
