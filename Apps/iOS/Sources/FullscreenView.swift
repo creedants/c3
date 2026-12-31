@@ -1,4 +1,5 @@
 import SwiftUI
+import LocalAuthentication
 import OtoniCore
 
 /// A single video surface with mutually exclusive direct and indirect input.
@@ -14,7 +15,6 @@ struct FullscreenView: View {
     @AppStorage("duoAutoFit") private var autoFit = true
     @AppStorage("duoReadable") private var readable = false
     @State private var requestedSize: CGSize?
-    @State private var showingApps = false
     private var onDuo: Bool { connection.onDuo }
     @State private var viewport = CGSize.zero
     private var targetSize: CGSize? {
@@ -26,6 +26,7 @@ struct FullscreenView: View {
         return targetSize
     }
     private func extend(_ size: CGSize) {
+        if !onDuo { bringAfterSwitch = bringOnEntry }
         requestedSize = size
         gestureBridge.screen?.fitDesktop()
         fill = false
@@ -55,16 +56,15 @@ struct FullscreenView: View {
     private var canFocusWindow: Bool { connection.hostInfo?.supportsWindowFocus == true }
     private var windowRect: CGRect? { windowMode ? connection.focusedWindow : nil }
     private var canZoomOut: Bool { zoomed || windowRect != nil }
-    @State private var padOnly = false
+    private var padOnly: Bool { panel == .pad }
     @AppStorage("swipeTyping") private var swipeTyping = true
-    private var deckPad: Bool { split != nil && (padOnly || layout.hasPad) }
+    private var deckPad: Bool { split != nil && (padOnly || (panel == .keys && layout.hasPad)) }
     private var padEnabled: Bool { canType && (trackpad || deckPad) && !typing }
     @State private var precision = false
     @AppStorage("followMacField") private var followField = false
     @State private var playbackError: String?
     private var toolsAvailable: Bool { connection.hostInfo?.supportsDesktopTools == true }
     private var wide: Bool { availableSize.width >= 575 }
-    private var dockHeight: CGFloat { collapsed || split != nil || typing ? 0 : 66 }
     private var watchingField: Bool {
         windowRect == nil && toolsAvailable && canType && followField && (zoomed || typing || (split != nil && !padOnly))
     }
@@ -113,7 +113,7 @@ struct FullscreenView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
-            .padding(.bottom, dockHeight)
+            .padding(dockInsets)
             .ignoresSafeArea(split == nil ? .container : [], edges: [.top, .horizontal])
             .frame(height: split.map { max(0, $0.minY - 4) })
 
@@ -123,8 +123,8 @@ struct FullscreenView: View {
                         .padding(.top, division.maxY + 4)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
-                    Spacer(minLength: 0)
                     if typing {
+                        Spacer(minLength: 0)
                         VStack(spacing: 4) {
                             if draft.utf8.count > 4096 {
                                 Text("Send up to 4 KB at a time.").font(.footnote)
@@ -152,7 +152,7 @@ struct FullscreenView: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: flatKeyboard)
+        .coordinateSpace(name: "remote")
         .onChange(of: canType) { _, allowed in if !allowed { dockControl = false } }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             availableSize = size
@@ -185,7 +185,23 @@ struct FullscreenView: View {
         }) {
             optionsSheet
         }
-        .sheet(isPresented: $showingApps) { DuoAppPicker(connection: connection) }
+        .onChange(of: connection.switchingDisplay) { _, busy in
+            guard !busy, bringAfterSwitch, onDuo else { return }
+            bringAfterSwitch = false
+            if connection.hostInfo?.supportsLauncher == true { connection.desktop(.bringFront) }
+        }
+        .onChange(of: connection.desktopError) { _, error in
+            if onDuo, error?.hasPrefix("No movable window") == true {
+                launchError = error
+                choose(.apps)
+            }
+        }
+        .sheet(item: $sheetPanel) { item in
+            NavigationStack {
+                contentPanel(item).navigationTitle(item.rawValue).navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { sheetPanel = nil } }
+            }.preferredColorScheme(.dark).presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showingMap) {
             WorkspaceBrowser(connection: connection)
         }
@@ -193,7 +209,12 @@ struct FullscreenView: View {
             RemotePasswordSheet(connection: connection)
         }
         .overlay(alignment: .top) {
-            AttentionBanner(connection: connection) { reviewFront() }.padding(.top, 8)
+            VStack {
+                AttentionBanner(connection: connection) { reviewFront() }
+                if let error = playbackError ?? connection.desktopError ?? audio.voiceError {
+                    Text(error).font(.caption).padding(8).background(.regularMaterial, in: Capsule())
+                }
+            }.padding(.top, dockInsets.top + 8)
         }
         .onAppear { if reviewOnOpen { reviewFront() } }
         .statusBarHidden()
@@ -250,75 +271,12 @@ struct FullscreenView: View {
 
     private var laptopDeck: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 10) {
-                tool("xmark", "Exit full screen") { dismiss() }
-                if division == nil {
-                    tool("chevron.down", "Hide lower panel") {
-                        releaseDrag()
-                        flatKeyboard = false
-                    }
-                }
-                ViewThatFits(in: .horizontal) {
-                    Picker("Lower panel", selection: $padOnly) {
-                        Text("Keyboard").tag(false)
-                        Text("Trackpad").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 194)
-                    tool(padOnly ? "keyboard" : "cursorarrow.motionlines",
-                         padOnly ? (omarchy ? "Show Omarchy keyboard" : "Show Mac keyboard") : "Show large trackpad") { padOnly.toggle() }
-                }
-                Menu {
-                    desktopOptions
-                    Button("Password…", systemImage: "key") {
-                        releaseDrag()
-                        showingPassword = true
-                    }.disabled(!canType || preview)
-                    Toggle("Swipe typing", isOn: $swipeTyping)
-                    Picker("Keyboard layout", selection: $layout) {
-                        ForEach(LaptopLayout.allCases, id: \.self) { option in
-                            Text(option.rawValue).tag(option)
-                        }
-                    }
-                    if !deckPad {
-                        Picker("Upper screen", selection: $trackpad) {
-                            Text("Tap to click").tag(false)
-                            Text("Trackpad").tag(true)
-                        }
-                    }
-                    if division == nil {
-                        Button {
-                            releaseDrag()
-                            typing = true
-                        } label: {
-                            Label("Use iPhone keyboard", systemImage: "iphone")
-                        }
-                        .disabled(!canType)
-                    }
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .frame(width: 44, height: 44)
-                        .background(.thinMaterial, in: Circle())
-                }
-                .accessibilityLabel("Keyboard layout and controls")
-                .accessibilityValue(layout.rawValue)
-                .tint(.white)
-                switchAppButton
-                    .background(.thinMaterial, in: Capsule())
-                zoomTool
-                if trackpad || deckPad {
-                    tool("scope", "Precision mode", active: precision) { precision.toggle() }
-                }
-                deckShortcuts
-                if working { StopButton(connection: connection, compact: true) }
-                if connection.voice?.available == true {
-                    tool(audio.expanded ? "mic.fill" : "mic", audio.expanded ? "Mute" : "Talk",
-                         active: audio.expanded) { audio.toggle() }
-                }
-            }
-            if padOnly {
+            ribbon(deck: true)
+            if panel != .keys && panel != .pad {
+                contentPanel(panel).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if padOnly {
                 deckTrackpad(large: true)
-                FullscreenKeys(active: canType, openKeyboard: { padOnly = false }, send: sendKey)
+                FullscreenKeys(active: canType, openKeyboard: { panel = .keys }, send: sendKey)
             } else {
                 GeometryReader { proxy in
                     HStack(spacing: 8) {
@@ -430,11 +388,6 @@ struct FullscreenView: View {
         else { zoomRequest &+= 1 }
     }
 
-    private var zoomTool: some View {
-        tool(canZoomOut ? "minus.magnifyingglass" : "plus.magnifyingglass",
-             canZoomOut ? "Fit desktop" : "Zoom at pointer", active: canZoomOut, action: zoomAction)
-    }
-
     private func sendKey(_ event: InputEvent) {
         guard canType, !preview else { return }
         connection.send(event)
@@ -469,9 +422,9 @@ struct FullscreenView: View {
         guard canType else { return }
         releaseDrag()
         dockControl = false
-        if division != nil { padOnly = false }
+        if division != nil { panel = .keys }
         else if preferLaptopKeyboard && flatHeight != nil {
-            padOnly = false
+            panel = .keys
             flatKeyboard = true
         } else { typing = true }
     }
@@ -536,6 +489,15 @@ struct FullscreenView: View {
         if toolsAvailable {
             Button(connection.speakers ? "Mute desktop audio" : "Play desktop audio", systemImage: "speaker.wave.2", action: toggleSound)
             if !omarchy { Toggle("Follow text field", isOn: $followField) }
+            if connection.hostInfo?.supportsLauncher == true {
+                Toggle("Bring front window when extending", isOn: $bringOnEntry)
+                if onDuo {
+                    Button("Bring active window to Duo", systemImage: "macwindow") {
+                        showingOptions = false
+                        connection.desktop(.bringFront)
+                    }
+                }
+            }
             if onDuo {
                 if let main = connection.hostInfo?.displays.first(where: { $0.isMain }) {
                     Button("Back to Mac desktop", systemImage: "laptopcomputer") {
@@ -545,8 +507,8 @@ struct FullscreenView: View {
                 }
                 if connection.hostInfo?.supportsDuoApps == true {
                     Button("Open app on Duo…", systemImage: "square.grid.2x2") {
-                        if showingOptions { closeOptions { showingApps = true } }
-                        else { showingApps = true }
+                        if showingOptions { closeOptions { choose(.apps) } }
+                        else { choose(.apps) }
                     }.disabled(!canType)
                 }
             }
@@ -561,13 +523,6 @@ struct FullscreenView: View {
                 }
             }
         }
-    }
-
-    private func island<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 0, content: content)
-            .padding(3)
-            .glassEffect(.regular.tint(.black.opacity(0.32)), in: .capsule)
-            .shadow(color: .black.opacity(0.18), radius: 7, y: 3)
     }
 
     @ViewBuilder private var soundControls: some View {
@@ -652,107 +607,380 @@ struct FullscreenView: View {
             .accessibilityHint(omarchy ? "Slide horizontally to choose a workspace." : "Slide horizontally to choose an app.")
     }
 
-    private var shortcutStrip: some View {
-        let keys = DockShortcuts.keys(dockKeys).filter { $0 != .switchApp && (!omarchy || $0 != .skyfall) }
-        let left = (wide ? 1 : 0) + (connection.voice?.available == true || audio.expanded ? 1 : 0)
-            + (toolsAvailable && (wide || connection.speakers) ? 1 : 0)
-        let fixed = left + (wide && canFocusWindow ? 1 : 0) + (wide ? 1 : 0) + (flatHeight != nil ? 1 : 0) + 4
-        let room = max(0, availableSize.width - CGFloat(fixed * 44) - 40 - 48)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-                ForEach(keys, id: \.self) { item in
-                    Button { sendShortcut(item) } label: {
-                        Text(item == .enter ? "↵" : item.title(omarchy: omarchy))
-                            .font(.system(size: item == .enter ? 22 : 13, weight: .semibold))
-                            .lineLimit(1).minimumScaleFactor(0.65)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.accessibilityLabel(item.accessibleTitle(omarchy: omarchy))
-                }
+    private enum Panel: String, CaseIterable, Identifiable {
+        var id: String { rawValue }
+        case keys = "Keyboard", pad = "Trackpad", shortcuts = "Shortcuts", apps = "Apps", agents = "Agents"
+        var icon: String {
+            switch self {
+            case .keys: "keyboard"
+            case .pad: "rectangle.and.hand.point.up.left"
+            case .shortcuts: "command"
+            case .apps: "square.grid.2x2.fill"
+            case .agents: "bell.badge"
             }
-        }.frame(width: min(room, CGFloat(keys.count) * 44), height: 44).disabled(!canType)
+        }
+    }
+    @EnvironmentObject private var model: AppModel
+    @AppStorage("macPanelOrder") private var macOrder = ""
+    @AppStorage("homePanelOrder") private var homeOrder = ""
+    private var panelOrder: [Panel] {
+        let saved = (omarchy ? homeOrder : macOrder).split(separator: ",").compactMap { Panel(rawValue: String($0)) }
+        var seen = Set<Panel>()
+        return (saved + Panel.allCases).filter { seen.insert($0).inserted }
+    }
+    @State private var panel = Panel.keys
+    @State private var sheetPanel: Panel?
+    @State private var bringAfterSwitch = false
+    @State private var launchError: String?
+    @AppStorage("duoBringFront") private var bringOnEntry = true
+    @AppStorage("macBarEdge") private var macEdge = "bottom"
+    @AppStorage("homeBarEdge") private var homeEdge = "bottom"
+    @AppStorage("macBarSize") private var macSize = 44
+    @AppStorage("homeBarSize") private var homeSize = 44
+    private var edge: String {
+        get { omarchy ? homeEdge : macEdge }
+        nonmutating set { if omarchy { homeEdge = newValue } else { macEdge = newValue } }
+    }
+    private var vertical: Bool { edge == "left" || edge == "right" }
+    private var unit: CGFloat { CGFloat(omarchy ? homeSize : macSize) }
+    private var barAlignment: Alignment {
+        switch edge {
+        case "left": .leading
+        case "right": .trailing
+        case "top": .top
+        default: .bottom
+        }
+    }
+    private var dockInsets: EdgeInsets {
+        let space = collapsed || split != nil || typing ? CGFloat.zero : unit + 18
+        return EdgeInsets(top: edge == "top" ? space : 0, leading: edge == "left" ? space : 0,
+                          bottom: edge == "bottom" ? space : 0, trailing: edge == "right" ? space : 0)
+    }
+    private func options() {
+        releaseDrag()
+        optionsStatus = connection.statusText
+        showingOptions = true
+    }
+    private func choose(_ next: Panel) {
+        releaseDrag()
+        Haptics.tap(.light)
+        if next == .keys && split == nil { panel = .keys; openKeyboard(); return }
+        if split != nil || flatHeight != nil {
+            panel = next
+            if division == nil { flatKeyboard = true }
+        } else if next == .pad { trackpad.toggle() }
+        else { sheetPanel = next }
+    }
+
+    @GestureState private var barOffset = CGSize.zero
+    private var handle: some View {
+        RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.65))
+            .frame(width: vertical ? 24 : 4, height: vertical ? 4 : 24)
+            .frame(width: vertical ? unit : 32, height: vertical ? 32 : unit)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("remote"))
+                .updating($barOffset) { value, state, _ in state = value.translation }
+                .onEnded { value in
+                    let p = value.location
+                    let distances = ["left": p.x, "right": availableSize.width - p.x,
+                                     "top": p.y, "bottom": availableSize.height - p.y]
+                    edge = distances.min { $0.value < $1.value }?.key ?? "bottom"
+                    Haptics.tap(.medium)
+                })
+            .onTapGesture { collapsed.toggle(); Haptics.tap(.light) }
+            .accessibilityLabel("Move toolbar or tap to tuck away")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder private func panelButton(_ item: Panel) -> some View {
+        let selected = split != nil && panel == item
+        dockButton(item.icon, item.rawValue, active: selected) { choose(item) }
+            .contextMenu {
+                Button(item.rawValue) { choose(item) }
+                if item == .keys {
+                    Button("Password…") { showingPassword = true }
+                    if division == nil { Button("iPhone keyboard") { typing = true } }
+                }
+                if item == .pad { Toggle("Precision pointer", isOn: $precision) }
+                if item == .apps && onDuo && connection.hostInfo?.supportsLauncher == true {
+                    Button("Bring active window to Duo") { connection.desktop(.bringFront) }
+                }
+                Button("Toolbar settings") { options() }
+            }
+    }
+
+    private var pinnedKeys: some View {
+        ForEach(DockShortcuts.keys(dockKeys).filter { $0 != .switchApp && (!omarchy || $0 != .skyfall) }, id: \.self) { item in
+            Button { sendShortcut(item) } label: {
+                Text(item == .enter ? "↵" : item.title(omarchy: omarchy))
+                    .font(.system(size: item == .enter ? 21 : 14, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .frame(width: unit, height: unit).contentShape(Rectangle())
+            }.disabled(!canType).accessibilityLabel(item.accessibleTitle(omarchy: omarchy))
+            .contextMenu {
+                Button("Unpin") { dockKeys = DockShortcuts.toggle(item, in: dockKeys) }
+                Button("All shortcuts") { choose(.shortcuts) }
+            }
+        }
+    }
+
+    private func barItems(side: Bool) -> some View {
+        let layout = side ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
+        return layout {
+            if split != nil, division == nil {
+                dockButton("chevron.down", "Close panel") { releaseDrag(); flatKeyboard = false }
+            }
+            ForEach(panelOrder) { item in panelButton(item) }
+            soundControls
+            if !working { pinnedKeys }
+            dockButton(trackpad ? "cursorarrow.motionlines" : "hand.tap", "Toggle trackpad input", active: trackpad) {
+                trackpad.toggle()
+            }.contextMenu { Toggle("Precision pointer", isOn: $precision) }
+            if canFocusWindow {
+                dockButton("macwindow", "Focus Window", active: windowMode, action: toggleWindowMode)
+                    .contextMenu { Button("Fit active window") { reviewFront() } }
+            }
+            dockButton(canZoomOut ? "minus.magnifyingglass" : "plus.magnifyingglass",
+                       "Zoom", active: canZoomOut, action: zoomAction)
+                .contextMenu { Toggle("Fill screen", isOn: $fill) }
+            Button("Ctrl") { dockControl.toggle() }.font(.caption.bold()).frame(width: unit, height: unit)
+                .foregroundStyle(dockControl ? Palette.mint : .white)
+            dockButton("xmark", "Exit full screen") { dismiss() }
+        }
+    }
+
+    private func ribbon(deck: Bool) -> some View {
+        let side = !deck && vertical
+        let layout = side ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            if !deck { handle }
+            if deck || !collapsed {
+                if !working { switchAppButton }
+                ScrollView(side ? .vertical : .horizontal, showsIndicators: false) { barItems(side: side) }
+                dockButton("ellipsis", "Remote options", action: options)
+                    .contextMenu {
+                        ForEach(["top","bottom","left","right"], id: \.self) { place in
+                            Button(place.capitalized) { edge = place }
+                        }
+                    }
+            } else {
+                if audio.expanded || working { soundControls }
+                dockButton("chevron.up.chevron.down", "Show toolbar") { collapsed = false }
+            }
+        }
+        .frame(width: side ? max(48, unit) : nil, height: side ? nil : unit)
+        .padding(3)
+        .font(.system(size: unit * 0.38, weight: .medium))
+        .buttonStyle(.plain).foregroundStyle(.white)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(.black.opacity(0.58), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.15), lineWidth: 0.8))
+        .environment(\.colorScheme, .dark)
     }
 
     private var dock: some View {
-        VStack(spacing: 5) {
-            if let error = playbackError ?? connection.desktopError ?? audio.voiceError {
-                Text(error).font(.caption).multilineTextAlignment(.center)
-                    .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        ribbon(deck: false)
+            .frame(maxWidth: vertical ? nil : 930, maxHeight: vertical ? 930 : nil)
+            .padding(6)
+            .offset(barOffset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: barAlignment)
+            .animation(reduceMotion ? nil : .snappy, value: edge)
+    }
+
+    private var profile: String { connection.hostInfo?.actionProfile ?? "General" }
+    private var contextKeys: [RemoteKey] {
+        switch profile {
+        case "T3 Code": [.tab, .enter, .escape, .paste, .copy, .find, .undo, .redo]
+        case "Finder": [.space, .find, .copy, .paste, .undo, .selectAll]
+        case "Terminal": [.interrupt, .tab, .up, .down, .enter, .clearScreen, .lineStart, .lineEnd]
+        case "Browser": [.address, .newTab, .reopenTab, .reload, .find, .enter]
+        case "Editor": [.palette, .quickOpen, .save, .find, .undo, .redo]
+        default: [.escape, .tab, .enter, .copy, .paste, .undo, .find, .selectAll]
+        }
+    }
+
+    private func actionTile(_ title: String, _ hint: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(hint).font(.caption.monospaced()).foregroundStyle(Palette.mint).lineLimit(1)
             }
-            HStack(spacing: 7) {
-                if collapsed {
-                    island {
-                        soundControls
-                        dockButton("keyboard", "Show keyboard", action: openKeyboard).disabled(!canType)
-                        dockButton("chevron.up", "Show dock") { collapsed = false }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 13))
+        }.buttonStyle(.plain)
+    }
+
+    private var actionPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading) {
+                if omarchy { deckShortcuts }
+                Text(profile + " shortcuts").font(.headline)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 134), spacing: 8)], spacing: 8) {
+                    if profile == "Finder" {
+                        actionTile("New folder", "⇧⌘N") { sendKey(.key(key: .character("n"), modifiers: [.command, .shift])) }
+                        actionTile("Go to folder", "⇧⌘G") { sendKey(.key(key: .character("g"), modifiers: [.command, .shift])) }
                     }
-                } else {
-                    if wide || working || audio.expanded || connection.voice?.available == true || connection.speakers {
-                        island {
-                            if wide { dockButton("xmark", "Exit full screen") { dismiss() } }
-                            soundControls
-                        }
+                    if omarchy {
+                        actionTile("Terminal", "Super ↵") { sendKey(.key(key: .named(.return), modifiers: [.superKey])) }
+                        actionTile("Launcher", "Super Space") { sendShortcut(.spotlight) }
                     }
-                    island {
-                        if !working {
-                            if wide {
-                                Button("Ctrl") { dockControl.toggle() }
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .frame(width: 44, height: 44)
-                                    .background(dockControl ? Palette.mint : Color.clear, in: Circle())
-                                    .foregroundStyle(dockControl ? Color.black : .white)
-                                    .disabled(!canType)
+                    ForEach(contextKeys + RemoteKey.allCases.filter { !contextKeys.contains($0) && (!omarchy || $0 != .skyfall) }, id: \.self) { key in
+                        actionTile(key.accessibleTitle(omarchy: omarchy), key.title(omarchy: omarchy)) {
+                            sendShortcut(key)
+                        }.contextMenu {
+                            Button(DockShortcuts.keys(dockKeys).contains(key) ? "Unpin" : "Pin to toolbar") {
+                                dockKeys = DockShortcuts.toggle(key, in: dockKeys)
                             }
-                            switchAppButton
-                            shortcutStrip
-                        }
-                        if wide && canFocusWindow {
-                            dockButton("macwindow", windowMode ? "Turn off Focus Window" : "Focus Window",
-                                       active: windowMode, action: toggleWindowMode)
-                        }
-                        dockButton(canZoomOut ? "minus.magnifyingglass" : "plus.magnifyingglass",
-                                   canZoomOut ? "Fit desktop" : "Zoom at pointer", active: canZoomOut, action: zoomAction)
-                    }
-                    island {
-                        dockButton(trackpad ? "cursorarrow.motionlines" : "hand.tap", trackpad ? "Switch to direct taps" : "Use trackpad", active: trackpad) {
-                            trackpad.toggle()
-                        }
-                        if !working {
-                            if flatHeight != nil {
-                                dockButton("rectangle.and.hand.point.up.left", "Large trackpad") {
-                                    releaseDrag()
-                                    padOnly = true
-                                    flatKeyboard = true
-                                }
-                            }
-                            dockButton("keyboard", "Show keyboard", action: openKeyboard).disabled(!canType)
-                        }
-                        dockButton("ellipsis", "Remote options") {
-                            releaseDrag()
-                            optionsStatus = connection.statusText
-                            showingOptions = true
                         }
                     }
                 }
-            }
-            .font(.system(size: 16, weight: .medium))
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
-            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-                guard !showingOptions else { return }
-                let d = value.translation
-                guard abs(d.height) > abs(d.width) * 1.5 else { return }
-                if d.height < -32 {
-                    if collapsed { collapsed = false } else { openKeyboard() }
-                } else if d.height > 30 { collapsed = true }
-            })
-        }
-        .padding(.bottom, 10)
-        .environment(\.colorScheme, .dark)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: collapsed)
+            }.padding(8)
+        }.disabled(!canType)
     }
 
+    private func launch(_ id: UUID) {
+        connection.clearWindow()
+        connection.desktop(.openOnDuo(id))
+        Haptics.tap(.light)
+        sheetPanel = nil
+        panel = .pad
+    }
+
+    private var appsPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if omarchy {
+                    deckShortcuts
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 144))]) {
+                        ForEach(connection.hostInfo?.workspaceWindows ?? []) { window in
+                            actionTile(window.app, "Workspace " + String(window.slot)) {
+                                connection.desktop(.workspaceAction(slot: window.slot, window: window.id, move: false))
+                                sheetPanel = nil
+                                panel = .pad
+                            }
+                        }
+                    }
+                } else {
+                    if onDuo {
+                        HStack {
+                            if connection.hostInfo?.supportsLauncher == true {
+                                Button("Bring active window") { connection.desktop(.bringFront) }
+                            }
+                            Button("Back to Mac") { backToMac() }
+                        }.buttonStyle(.bordered)
+                    }
+                    if let launchError { Text(launchError).font(.footnote).foregroundStyle(.secondary) }
+                    if let choices = connection.appChoices {
+                        ForEach([true, false], id: \.self) { windows in
+                            let entries = choices.filter { $0.value.hasPrefix("▣ ") == windows }
+                                .sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
+                            if !entries.isEmpty {
+                                Text(windows ? "Windows" : "Applications").font(.headline)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: windows ? 150 : 96))]) {
+                                    ForEach(entries, id: \.key) { entry in
+                                        Button { launch(entry.key) } label: {
+                                            VStack(spacing: 5) {
+                                                if let data = connection.appIcons[entry.key], let image = UIImage(data: data) {
+                                                    Image(uiImage: image).resizable().frame(width: 36, height: 36)
+                                                } else {
+                                                    Image(systemName: windows ? "macwindow" : "app.fill")
+                                                        .font(.title2).frame(height: 36).foregroundStyle(Palette.mint)
+                                                }
+                                                Text(entry.value.replacingOccurrences(of: "▣ ", with: ""))
+                                                    .font(.caption).lineLimit(1)
+                                            }
+                                            .frame(maxWidth: .infinity).padding(.vertical, 8)
+                                            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                                        }.buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    } else if connection.hostInfo?.supportsLauncher == true || onDuo {
+                        ProgressView("Loading apps…")
+                    } else { Button("Open Spotlight") { sendShortcut(.spotlight) } }
+                }
+            }.padding(8)
+        }
+        .disabled(!canType)
+        .onAppear {
+            if omarchy { connection.desktop(.workspaceMap(true)) }
+            else if connection.hostInfo?.supportsLauncher == true { connection.desktop(.launcher) }
+            else if onDuo { connection.desktop(.duoApps) }
+        }
+        .onDisappear { launchError = nil; if omarchy { connection.desktop(.workspaceMap(false)) } }
+    }
+
+    private func backToMac() {
+        guard let display = connection.hostInfo?.displays.first(where: { $0.isMain }) else { return }
+        sheetPanel = nil
+        panel = .pad
+        connection.selectDisplay(display)
+    }
+
+    private var agentPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Agents · " + connection.host.name).font(.headline)
+                if working { StopButton(connection: connection, compact: true) }
+                let entries = model.inbox.filter { $0.host == connection.host.id }
+                if entries.isEmpty {
+                    ContentUnavailableView("No recent alerts", systemImage: "bell")
+                }
+                ForEach(entries) { entry in
+                    actionTile(AppModel.alertTitle(entry.id) ?? "Alert", entry.date.formatted(date: .omitted, time: .shortened)) {
+                        let attempt = connection.attempt
+                        Task { @MainActor in
+                            guard (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication,
+                                localizedReason: "Review the current desktop")) == true,
+                                connection.attempt == attempt else { return }
+                            model.seenAlerts.insert(entry.id)
+                            sheetPanel = nil
+                            panel = .pad
+                            reviewFront()
+                        }
+                    }
+                }
+            }.padding()
+        }
+    }
+
+    @ViewBuilder private func contentPanel(_ item: Panel) -> some View {
+        switch item {
+        case .apps: appsPanel
+        case .agents: agentPanel
+        case .shortcuts: actionPanel
+        default: EmptyView()
+        }
+    }
     private var shortcutSettings: some View {
         List {
+            Section("Toolbar") {
+                Picker("Size", selection: Binding(get: { Int(unit) }, set: { value in
+                    if omarchy { homeSize = value } else { macSize = value }
+                })) { Text("Slim").tag(44); Text("Medium").tag(50); Text("Large").tag(56) }
+                Picker("Edge", selection: Binding(get: { edge }, set: { edge = $0 })) {
+                    ForEach(["top","bottom","left","right"], id: \.self) { Text($0.capitalized).tag($0) }
+                }
+            }
+            Section("Panels · drag to reorder") {
+                ForEach(panelOrder) { item in Label(item.rawValue, systemImage: item.icon) }
+                    .onMove { source, target in
+                        var items = panelOrder
+                        items.move(fromOffsets: source, toOffset: target)
+                        let saved = items.map(\.rawValue).joined(separator: ",")
+                        if omarchy { homeOrder = saved } else { macOrder = saved }
+                    }
+            }
+            Section("Pinned keys · drag to reorder") {
+                ForEach(DockShortcuts.keys(dockKeys), id: \.self) { key in Text(key.title(omarchy: omarchy)) }
+                .onMove { source, target in
+                    var keys = DockShortcuts.keys(dockKeys)
+                    keys.move(fromOffsets: source, toOffset: target)
+                    dockKeys = keys.map(\.rawValue).joined(separator: ",")
+                }
+            }
             Section("Tap to pin or remove") {
                 ForEach(RemoteKey.allCases.filter { $0 != .switchApp && (!omarchy || $0 != .skyfall) }, id: \.self) { key in
                     Button {
@@ -769,7 +997,8 @@ struct FullscreenView: View {
             }
             Button("Restore default shortcuts") { dockKeys = "escape,tab,enter" }
         }
-        .navigationTitle("Dock shortcuts")
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Customize toolbar")
     }
 
     private func dockButton(_ icon: String, _ label: String, active: Bool = false,
@@ -780,7 +1009,7 @@ struct FullscreenView: View {
         } label: {
             Image(systemName: icon)
                 .foregroundStyle(active ? Color.black : .white)
-                .frame(width: 44, height: 44)
+                .frame(width: unit, height: unit)
                 .background(active ? Palette.mint : Color.clear, in: Circle())
                 .contentShape(Circle())
         }
@@ -825,6 +1054,13 @@ struct FullscreenView: View {
                         } label: { Label("Display", systemImage: "display") }
                     }
                 }
+                Section("Keyboard and pointer") {
+                    Toggle("Swipe typing", isOn: $swipeTyping)
+                    Picker("Keyboard layout", selection: $layout) {
+                        ForEach(LaptopLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Toggle("Trackpad input", isOn: $trackpad)
+                }
                 Section("Controls") {
                     Button("Password…", systemImage: "key") {
                         closeOptions { showingPassword = true }
@@ -862,8 +1098,8 @@ struct FullscreenView: View {
                 Section {
                     NavigationLink {
                         shortcutSettings
-                    } label: { Label("Customize dock", systemImage: "slider.horizontal.3") }
-                    Button("Hide dock", systemImage: "chevron.down") { closeOptions { collapsed = true } }
+                    } label: { Label("Customize toolbar", systemImage: "slider.horizontal.3") }
+                    Button("Hide toolbar", systemImage: "chevron.down") { closeOptions { desktopOnly() } }
                     Button("Exit full screen", systemImage: "xmark") { closeOptions { dismiss() } }
                 } footer: {
                     Text(optionsStatus).monospacedDigit()
@@ -1112,45 +1348,5 @@ private struct WorkspaceBrowser: View {
         .background(selected ? Palette.mint.opacity(0.12) : Color.white.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(selected ? Palette.mint : .clear))
-    }
-}
-
-private struct DuoAppPicker: View {
-    @ObservedObject var connection: HostConnection
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-    @State private var expired = false
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if let choices = connection.appChoices {
-                    let matches = choices.filter { search.isEmpty || $0.value.localizedCaseInsensitiveContains(search) }
-                        .sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
-                    List {
-                        Section {
-                            ForEach(matches, id: \.key) { item in
-                                Button(item.value) {
-                                    connection.desktop(.openOnDuo(item.key))
-                                    dismiss()
-                                }.disabled(!connection.onDuo || connection.switchingDisplay)
-                            }
-                        } header: {
-                            Text("Opens the app and moves its front window to the Duo display.")
-                        }
-                    }
-                    .searchable(text: $search, prompt: "Find Mac apps")
-                } else if expired || connection.desktopError != nil {
-                    Text(connection.desktopError ?? "Couldn’t load apps. Return to the Mac display and try again.")
-                } else { ProgressView("Loading Mac apps…") }
-            }
-            .navigationTitle("Open on Duo")
-            .toolbar { Button("Cancel") { dismiss() } }
-        }
-        .task {
-            connection.desktop(.duoApps)
-            try? await Task.sleep(for: .seconds(6))
-            expired = true
-        }
     }
 }

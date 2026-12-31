@@ -139,6 +139,7 @@ final class HostConnection: ObservableObject {
         desktop(.windowAt(token: token, x: x, y: y))
     }
 
+    @Published private(set) var appIcons: [UUID: Data] = [:]
     @Published private(set) var appChoices: [UUID: String]?
     var onDuo: Bool { duoDisplay != nil && selectedDisplay == duoDisplay }
     @Published private(set) var duoDisplay: UInt32?
@@ -162,6 +163,8 @@ final class HostConnection: ObservableObject {
     func desktop(_ message: DesktopMessage) {
         guard hostInfo?.supportsDesktopTools == true, phase == .streaming else { return }
         if case .speakers(let enabled) = message { speakers = enabled; desktopError = nil }
+        if case .launcher = message { appChoices = nil; appIcons = [:]; desktopError = nil }
+        if case .bringFront = message { desktopError = nil }
         if case .duoApps = message { appChoices = nil; desktopError = nil }
         if case .openOnDuo = message { desktopError = nil }
         if case .extend = message { desktopError = nil }
@@ -413,6 +416,7 @@ final class HostConnection: ObservableObject {
         focusedWindow = nil
         focusPoint = nil
         if selectedDisplay == duoDisplay { selectedDisplay = nil }
+        appIcons = [:]
         appChoices = nil
         duoDisplay = nil
         hostInfo = nil
@@ -507,7 +511,9 @@ final class HostConnection: ObservableObject {
                     focusPoint = CGPoint(x: x, y: y)
                 }
             case .appChoices(let apps):
-                if onDuo { appChoices = apps }
+                if onDuo || hostInfo?.supportsLauncher == true { appChoices = apps }
+            case .appIcons(let icons):
+                appIcons.merge(icons) { _, new in new }
             case .ready(let id):
                 duoDisplay = id
                 if let display = hostInfo?.displays.first(where: { $0.id == id }) { selectDisplay(display) }

@@ -14,6 +14,7 @@ final class ClientSession: Identifiable {
     private let handshake: HostHandshake
     private var secure: SecureChannel?
     private var sound: DesktopSound?
+    private var windowChoices: [UUID: (NSRunningApplication, AXUIElement)] = [:]
     private var appURLs: [UUID: URL] = [:]
     private var openingApp: Task<Void, Never>?
     private var displayRevision = UUID()
@@ -142,6 +143,7 @@ final class ClientSession: Identifiable {
             break
         case .selectDisplay(let id):
             openingApp?.cancel()
+            windowChoices.removeAll()
             appURLs.removeAll()
             guard hostInfo().displays.contains(where: { $0.id == id }) else {
                 send(.bye(reason: "Display disconnected. Reconnect to refresh displays."))
@@ -338,6 +340,7 @@ private final class DuoScreen {
 private extension ClientSession {
     func stopDesktop() {
         openingApp?.cancel()
+        windowChoices.removeAll()
         appURLs.removeAll()
         pendingAppFocus = nil
         windowWatch?.cancel()
@@ -384,6 +387,18 @@ private extension ClientSession {
                 guard let self, let token, self.pendingAppFocus == token else { return }
                 self.pendingAppFocus = nil
                 self.watchWindow(token: token, at: nil)
+            }
+        case .launcher:
+            MainActor.assumeIsolated { duoCommand(nil, icons: true) }
+        case .bringFront:
+            MainActor.assumeIsolated {
+                guard let screen = extraScreen, injector.captureBounds == CGDisplayBounds(screen.id),
+                      let front = NSWorkspace.shared.frontmostApplication,
+                      Self.moveWindow(front.processIdentifier, to: CGDisplayBounds(screen.id).insetBy(dx: 10, dy: 36))
+                else {
+                    send(.desktop(.unavailable("No movable window. Use Apps to open one or return to the Mac desktop.")))
+                    return
+                }
             }
         case .duoApps:
             MainActor.assumeIsolated { duoCommand(nil) }
@@ -508,16 +523,14 @@ private extension ClientSession {
 // A phone can choose only an application from the current session's list.
 // No file path or launch arguments are accepted over the wire.
 private extension ClientSession {
-    @MainActor func duoCommand(_ choice: UUID?) {
-        guard let screen = extraScreen, injector.captureBounds == CGDisplayBounds(screen.id) else {
-            send(.desktop(.unavailable("Select the Duo display first.")))
-            return
-        }
+    @MainActor func duoCommand(_ choice: UUID?, icons: Bool = false) {
+        let screen = extraScreen.flatMap { injector.captureBounds == CGDisplayBounds($0.id) ? $0 : nil }
         guard let choice else {
             let fm = FileManager.default
             let roots = ["/Applications", "/Applications/Utilities", "/System/Applications",
                          "/System/Applications/Utilities", fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
             var choices: [UUID: String] = [:]
+            windowChoices.removeAll()
             appURLs.removeAll()
             for root in roots {
                 let urls = try? fm.contentsOfDirectory(at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isSymbolicLinkKey], options: [.skipsHiddenFiles])
@@ -530,10 +543,58 @@ private extension ClientSession {
                     choices[key] = String(url.deletingPathExtension().lastPathComponent.prefix(100))
                 }
             }
+            for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+                guard let url = app.bundleURL, let name = app.localizedName, url.pathExtension == "app",
+                      app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                      !appURLs.values.contains(url), appURLs.count < 512 else { continue }
+                let key = UUID()
+                appURLs[key] = url
+                choices[key] = String(name.prefix(100))
+            }
+            if icons, screen != nil {
+                for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+                    guard let name = app.localizedName, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { continue }
+                    let ax = AXUIElementCreateApplication(app.processIdentifier)
+                    AXUIElementSetMessagingTimeout(ax, 0.06)
+                    var raw: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &raw) == .success,
+                          let windows = raw as? [AXUIElement] else { continue }
+                    for (index, window) in windows.prefix(12).enumerated() where windowChoices.count < 128 {
+                        let key = UUID()
+                        windowChoices[key] = (app, window)
+                        choices[key] = "▣ " + name + " · " + String(index + 1)
+                    }
+                }
+            }
             send(.desktop(.appChoices(choices)))
+            if icons {
+                let urls = appURLs
+                Task { @MainActor [weak self] in
+                    var batch: [UUID: Data] = [:]
+                    for (id, url) in urls.prefix(160) {
+                        guard let self, self.appURLs[id] == url else { return }
+                        if let png = Self.thumbnail(url) { batch[id] = png }
+                        if batch.count == 8 {
+                            self.send(.desktop(.appIcons(batch)))
+                            batch.removeAll()
+                        }
+                        await Task.yield()
+                    }
+                    if !batch.isEmpty { self?.send(.desktop(.appIcons(batch))) }
+                }
+            }
+            return
+        }
+        if let (app, window) = windowChoices[choice], let screen, !app.isTerminated {
+            openingApp?.cancel()
+            app.activate(options: [])
+            if !Self.moveWindow(app.processIdentifier, to: CGDisplayBounds(screen.id).insetBy(dx: 10, dy: 36), selected: window) {
+                send(.desktop(.unavailable("This window cannot move. Try a different window or return to Mac.")))
+            }
             return
         }
         guard let url = appURLs[choice] else { return }
+        windowChoices.removeAll()
         appURLs.removeAll()
         openingApp?.cancel()
         openingApp = Task { @MainActor [weak self, weak screen] in
@@ -543,6 +604,7 @@ private extension ClientSession {
                 self?.send(.desktop(.unavailable("macOS could not open this app.")))
                 return
             }
+            guard screen != nil else { return }
             for _ in 0..<24 {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, let screen, screen === self.extraScreen,
@@ -555,17 +617,39 @@ private extension ClientSession {
         }
     }
 
-    static func moveWindow(_ pid: pid_t, to frame: CGRect) -> Bool {
+    @MainActor static func thumbnail(_ url: URL) -> Data? {
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 48, pixelsHigh: 48,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        icon.draw(in: NSRect(x: 0, y: 0, width: 48, height: 48))
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    static func moveWindow(_ pid: pid_t, to frame: CGRect, selected: AXUIElement? = nil) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
-        var item: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &item) == .success,
-              let item, CFGetTypeID(item) == AXUIElementGetTypeID() else { return false }
-        let window = item as! AXUIElement
+        func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success ? value : nil
+        }
+        var windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        if let focused = read(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            windows.insert(focused as! AXUIElement, at: 0)
+        }
+        if let selected { windows = [selected] }
+        guard let window = windows.first(where: {
+            read($0, kAXSubroleAttribute) as? String == "AXStandardWindow" &&
+                (read($0, "AXFullScreen") as? Bool) != true
+        }) else { return false }
         AXUIElementSetMessagingTimeout(window, 0.15)
-        var role: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, kAXSubroleAttribute as CFString, &role) == .success,
-              role as? String == "AXStandardWindow" else { return false }
+        if read(window, kAXMinimizedAttribute) as? Bool == true {
+            AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
         var point = frame.origin
         var size = frame.size
         guard let origin = AXValueCreate(.cgPoint, &point), let dimensions = AXValueCreate(.cgSize, &size) else { return false }
@@ -574,6 +658,8 @@ private extension ClientSession {
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
         AXUIElementSetAttributeValue(window, position, origin)
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        return true
+        guard let value = read(window, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
+              AXValueGetValue(value as! AXValue, .cgPoint, &point) else { return false }
+        return frame.insetBy(dx: -10, dy: -36).contains(point)
     }
 }

@@ -51,6 +51,18 @@ async def incoming(ws):
 ALERTS = Path.home() / ".local/share/c3-alerts"
 
 
+def action_profile(app):
+    for category, names in (
+        ("T3 Code", ("t3code", "t3 code", "t3-code")),
+        ("Terminal", ("kitty", "ghostty", "alacritty", "wezterm", "foot")),
+        ("Browser", ("chrome", "chromium", "firefox", "brave", "zen-browser")),
+        ("Editor", ("code", "cursor", "zed")),
+    ):
+        if any(name in app.lower() for name in names):
+            return category
+    return "General"
+
+
 def agent_alerts(root):
     events = []
     for kind in ("waiting", "failed", "done"):
@@ -111,6 +123,9 @@ async def session(channel, desktop):
             try:
                 refresh.clear()
                 status = await desktop.workspace_status(include_apps)
+                if status:
+                    profile = action_profile((await query("activewindow")).get("class") or "")
+                    status["actionProfile"] = profile
             except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
                 status = {}
             events = ([dialog] if dialog else []) + agent_alerts(ALERTS)

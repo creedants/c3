@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidTag
 
 
 from desktop import Desktop, bounds, key_args
-from home import session, listener, agent_alerts
+from home import session, listener, agent_alerts, action_profile
 from media import Encoder
 from protocol import Channel, Identity, b64, decode, wrap
 
@@ -66,7 +66,14 @@ class TestHome(unittest.IsolatedAsyncioTestCase):
             channel.open(__import__("json").dumps(wrap("sealed", dict(seq=1, box=b64(bytes(30))))))
         self.assertEqual(channel.received, 0)
 
-    async def test_interop(self):
+    def test_action_profile(self):
+        self.assertEqual(action_profile("T3 Code"), "T3 Code")
+        self.assertEqual(action_profile("com.mitchellh.ghostty"), "Terminal")
+        self.assertEqual(action_profile("chromium"), "Browser")
+        self.assertEqual(action_profile("unknown"), "General")
+
+    @patch("home.agent_alerts", return_value=[])
+    async def test_interop(self, _alerts):
         desktop = Desktop(dict(name="fixture", x=0, y=0, width=320, height=180, transform=0, scale=1))
         desktop.workspace_status = AsyncMock(return_value={})
         desktop.input = AsyncMock()

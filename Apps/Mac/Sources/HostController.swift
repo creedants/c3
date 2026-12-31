@@ -369,6 +369,7 @@ final class HostController: ObservableObject {
         updatePower()
     }
 
+    private var profile = "General"
     private var alerts: [String] = []
     private var dialogID: String?
 
@@ -405,7 +406,20 @@ final class HostController: ObservableObject {
                   let raw = try? String(contentsOf: url, encoding: .utf8), let id = UUID(uuidString: raw) else { continue }
             next.append(kind + ":" + id.uuidString)
         }
-        if next != alerts {
+        let name = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased() ?? ""
+        let current = ["T3 Code", "Finder", "Terminal", "Browser", "Editor"].first { category in
+            let names: [String]
+            switch category {
+            case "T3 Code": names = ["t3 code", "t3code"]
+            case "Finder": names = ["finder"]
+            case "Terminal": names = ["terminal", "ghostty", "iterm", "warp", "kitty", "alacritty"]
+            case "Browser": names = ["chrome", "safari", "firefox", "brave", "arc", "edge", "zen"]
+            default: names = ["visual studio code", "cursor", "zed", "xcode"]
+            }
+            return names.contains { name.contains($0) }
+        } ?? "General"
+        if next != alerts || current != profile {
+            profile = current
             alerts = next
             active?.sendMessage(.hostInfo(hostInfo()))
         }
@@ -426,6 +440,8 @@ final class HostController: ObservableObject {
         info.supportsWindowFocus = true
         info.supportsAppCycle = true
         info.supportsAppScrub = true
+        info.supportsLauncher = true
+        info.actionProfile = profile
         info.supportsDuoApps = true
         info.supportsAdaptiveDisplay = true
         info.supportsFrontWindow = true
