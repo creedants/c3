@@ -133,7 +133,7 @@ public enum SessionMessage: Codable, Equatable, Sendable {
 /// Only sent after the authenticated host advertises desktop tools.
 public enum DesktopMessage: Codable, Equatable, Sendable {
     case windowAction(id: UUID, close: Bool, token: UUID)
-    case windowReply(token: UUID, error: String?)
+    case windowReply(token: UUID, error: String?, focusOnMac: Bool? = nil)
     case launcher
     case appIcons([UUID: Data])
     case bringFront
@@ -498,6 +498,11 @@ public struct WindowRegion: Codable, Equatable, Sendable {
 
 /// Display-relative geometry. The Mac's global coordinate origin can be negative.
 public enum WindowFocus {
+    public static func matches(_ frame: CGRect, expected: CGRect) -> Bool {
+        abs(frame.minX - expected.minX) <= 3 && abs(frame.minY - expected.minY) <= 3 &&
+        abs(frame.width - expected.width) <= 3 && abs(frame.height - expected.height) <= 3
+    }
+
     public static func normalized(_ window: CGRect, on display: CGRect) -> CGRect? {
         let visible = window.intersection(display)
         guard !visible.isNull, visible.width >= 32, visible.height >= 32 else { return nil }

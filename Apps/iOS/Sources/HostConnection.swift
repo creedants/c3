@@ -126,6 +126,8 @@ final class HostConnection: ObservableObject {
     @Published private(set) var focusPoint: CGPoint?
     @Published private(set) var focusedWindow: CGRect?
     private var windowToken: UUID?
+    private var returningWindow: (token: UUID, display: UInt32)?
+    @Published private(set) var showingMacWindow = false
 
     func scrubApps(steps: Int, focus: Bool) {
         guard hostInfo?.supportsAppScrub == true else { return }
@@ -198,6 +200,8 @@ final class HostConnection: ObservableObject {
     }
 
     func clearWindow() {
+        returningWindow = nil
+        showingMacWindow = false
         if windowToken != nil { desktop(.stopWindow) }
         windowToken = nil
         focusedWindow = nil
@@ -469,6 +473,8 @@ final class HostConnection: ObservableObject {
         skydive = nil
         speakers = false
         desktopError = nil
+        returningWindow = nil
+        showingMacWindow = false
         windowToken = nil
         focusedWindow = nil
         focusPoint = nil
@@ -570,10 +576,17 @@ final class HostConnection: ObservableObject {
                 if !switchingDisplay, (0...1).contains(x), (0...1).contains(y) {
                     focusPoint = CGPoint(x: x, y: y)
                 }
-            case .windowReply(let token, let error):
+            case .windowReply(let token, let error, let focusOnMac):
                 guard actionToken == token, let id = pendingWindow else { return }
                 actionToken = nil
                 pendingWindow = nil
+                if focusOnMac == true, !closingChoice, onDuo, !switchingDisplay,
+                   hostInfo?.supportsLiveSwitch == true, hostInfo?.supportsDisplaySelection == true,
+                   let main = hostInfo?.displays.first(where: { $0.isMain }) {
+                    selectDisplay(main)
+                    returningWindow = (token, main.id)
+                    return
+                }
                 desktopError = error
                 windowMoveFailed = error != nil && !closingChoice && onDuo
                 if error == nil {
@@ -592,8 +605,16 @@ final class HostConnection: ObservableObject {
             }
         case .cameraAck:
             awaitingCameraAck = false
-        case .displaySelected:
-            switchingDisplay = false
+        case .displaySelected(let id):
+            if let pending = returningWindow {
+                guard pending.display == id else { return }
+                returningWindow = nil
+                switchingDisplay = false
+                showingMacWindow = true
+                windowToken = pending.token
+                desktop(.frontWindow(token: pending.token))
+                desktop(.launcher)
+            } else { switchingDisplay = false }
         case .selectDisplay, .camera:
             break
         case .hostInfo(let info):

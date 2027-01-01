@@ -258,6 +258,14 @@ struct FullscreenView: View {
                 try? await Task.sleep(for: .milliseconds(450))
             }
         }
+        .onChange(of: connection.showingMacWindow) { _, showing in
+            if showing {
+                releaseDrag()
+                fill = false
+                windowMode = true
+                launchError = "Showing this window on the Mac. Duo is still extended."
+            }
+        }
         .onChange(of: connection.focusedWindow) { _, rect in
             guard let rect, windowMode, !pointer.dragging,
                   !rect.contains(CGPoint(x: pointer.x, y: pointer.y)) else { return }

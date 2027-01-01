@@ -19,6 +19,7 @@ final class ClientSession: Identifiable {
     private var openingApp: Task<Void, Never>?
     private var displayRevision = UUID()
     private var extraScreen: DuoScreen?
+    private var macSelection: (token: UUID, id: CGWindowID)?
     private var pendingAppFocus: UUID?
     private var windowWatch: Task<Void, Never>?
     private var readingFocus = false
@@ -412,7 +413,9 @@ private extension ClientSession {
             MainActor.assumeIsolated { duoCommand(key) }
         case .frontWindow(let token):
             pendingAppFocus = nil
-            watchWindow(token: token, at: nil)
+            let selected = macSelection
+            macSelection = nil
+            watchWindow(token: token, at: nil, initialID: selected?.token == token ? selected?.id : nil)
         case .stopWindow:
             pendingAppFocus = nil
             windowWatch?.cancel()
@@ -467,12 +470,12 @@ private extension ClientSession {
 private extension ClientSession {
     /// A nil point means that the switcher just committed a selection.
     /// Wait for activation and allow a Space transition to finish.
-    func watchWindow(token: UUID, at location: CGPoint?) {
+    func watchWindow(token: UUID, at location: CGPoint?, initialID: CGWindowID? = nil) {
         let display = injector.captureBounds
         let point = location.map { CGPoint(x: display.minX + $0.x * display.width, y: display.minY + $0.y * display.height) }
         windowWatch?.cancel()
         windowWatch = Task { @MainActor [weak self] in
-            var id: CGWindowID?
+            var id: CGWindowID? = initialID
             var previous: CGRect?
             var retries = point == nil ? 7 : 0
             if point == nil { try? await Task.sleep(for: .milliseconds(200)) }
@@ -499,7 +502,7 @@ private extension ClientSession {
 
     /// WindowServer returns front to back. Keep the identifier local and only
     /// transmit the intersection with the display already being streamed.
-    @MainActor static func window(at point: CGPoint?, tracking id: CGWindowID?, display: CGRect) -> (id: CGWindowID, rect: CGRect)? {
+    @MainActor static func window(at point: CGPoint?, tracking id: CGWindowID?, display: CGRect, expected: CGRect? = nil) -> (id: CGWindowID, rect: CGRect)? {
         let options: CGWindowListOption = id == nil ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionIncludingWindow]
         guard let list = CGWindowListCopyWindowInfo(options, id ?? kCGNullWindowID) as? [[String: Any]] else { return nil }
         let owner = point == nil && id == nil ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
@@ -512,6 +515,7 @@ private extension ClientSession {
                   let b = item[kCGWindowBounds as String] as? [String: CGFloat],
                   let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"] else { continue }
             let frame = CGRect(x: x, y: y, width: w, height: h)
+            if let expected, !WindowFocus.matches(frame, expected: expected) { continue }
             if id == nil {
                 if let point {
                     guard frame.contains(point) else { continue }
@@ -531,6 +535,7 @@ private extension ClientSession {
 private extension ClientSession {
     @MainActor func performWindowAction(_ id: UUID, close: Bool, token: UUID) {
         func reply(_ error: String?) { send(.desktop(.windowReply(token: token, error: error))) }
+        macSelection = nil
         let selection = windowChoices[id]
         let url = appURLs[id]
         guard selection != nil || (!close && url != nil) else {
@@ -573,6 +578,8 @@ private extension ClientSession {
                     reply("Window still open. Check for a save prompt on the Mac.")
                     return
                 }
+                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                AXUIElementPerformAction(window, kAXRaiseAction as CFString)
             } else if !close, let url, let opened = try? await NSWorkspace.shared.openApplication(at: url, configuration: .init()) {
                 app = opened
             } else {
@@ -581,11 +588,19 @@ private extension ClientSession {
             }
             guard !Task.isCancelled else { return }
             guard let target else {
-                reply(selection == nil ? nil : "Select the Duo display again.")
+                if let (_, window) = selection {
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled else { return }
+                    if Self.mainWindow(app, selected: window) == nil {
+                        reply("Window isn’t visible here. Select the Duo display or refresh Apps.")
+                        return
+                    }
+                }
+                reply(nil)
                 return
             }
             var matchedDisplay = false
-            for step in 0..<16 {
+            for step in 0..<10 {
                 try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled, target === extraScreen else { return }
                 let bounds = CGDisplayBounds(target.id)
@@ -608,7 +623,12 @@ private extension ClientSession {
             }
             if !matchedDisplay { reply("Duo changed size. Refit the display and try again.") }
             else if !app.isActive { reply("macOS didn’t activate the selected app.") }
-            else { reply("C3 couldn’t verify a movable window on Duo.") }
+            else if let hit = Self.mainWindow(app, selected: selection?.1) {
+                // Bind the return trip to the selected WindowServer ID. A new
+                // frontmost app or a same-origin toolbar must not steal focus.
+                macSelection = (token, hit)
+                send(.desktop(.windowReply(token: token, error: "Window stayed on the Mac.", focusOnMac: true)))
+            } else { reply("Mac didn’t expose the selected window. Refresh Apps or view the Mac.") }
         }
     }
 
@@ -640,7 +660,7 @@ private extension ClientSession {
                 appURLs[key] = url
                 choices[key] = String(name.prefix(100))
             }
-            if icons, screen != nil {
+            if icons, extraScreen != nil {
                 for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
                     guard let name = app.localizedName, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { continue }
                     let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -649,6 +669,8 @@ private extension ClientSession {
                     guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &raw) == .success,
                           let windows = raw as? [AXUIElement] else { continue }
                     for (index, window) in windows.prefix(12).enumerated() where windowChoices.count < 128 {
+                        guard let frame = Self.windowFrame(window), frame.width >= 32, frame.height > 32,
+                              screen != nil || frame.intersects(CGDisplayBounds(CGMainDisplayID())) else { continue }
                         let key = UUID()
                         windowChoices[key] = (app, window)
                         choices[key] = "▣ " + name + " · " + String(index + 1)
@@ -722,6 +744,32 @@ private extension ClientSession {
         return rep.representation(using: .png, properties: [:])
     }
 
+    @MainActor static func mainWindow(_ app: NSRunningApplication, selected: AXUIElement?) -> CGWindowID? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return nil }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        var raw: CFTypeRef?
+        let window: AXUIElement
+        if let selected { window = selected }
+        else {
+            guard AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &raw) == .success,
+                  let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            window = raw as! AXUIElement
+        }
+        guard let frame = windowFrame(window) else { return nil }
+        return Self.window(at: nil, tracking: nil, display: CGDisplayBounds(CGMainDisplayID()), expected: frame)?.id
+    }
+
+    static func windowFrame(_ window: AXUIElement) -> CGRect? {
+        var point = CGPoint.zero, size = CGSize.zero
+        var p: CFTypeRef?, s: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &p) == .success,
+              let p, CFGetTypeID(p) == AXValueGetTypeID(), AXValueGetValue(p as! AXValue, .cgPoint, &point),
+              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &s) == .success,
+              let s, CFGetTypeID(s) == AXValueGetTypeID(), AXValueGetValue(s as! AXValue, .cgSize, &size)
+        else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
     static func moveWindow(_ pid: pid_t, to frame: CGRect, selected: AXUIElement? = nil) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
@@ -735,30 +783,29 @@ private extension ClientSession {
         }
         if let selected { windows = [selected] }
         guard let window = windows.first(where: {
-            read($0, kAXSubroleAttribute) as? String == "AXStandardWindow" &&
+            read($0, kAXRoleAttribute) as? String == "AXWindow" &&
+                (read($0, kAXModalAttribute) as? Bool) != true &&
+                (read($0, kAXSubroleAttribute) as? String != "AXDialog") &&
                 (read($0, "AXFullScreen") as? Bool) != true
         }) else { return false }
         AXUIElementSetMessagingTimeout(window, 0.15)
         if read(window, kAXMinimizedAttribute) as? Bool == true {
             AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         var point = frame.origin
         var size = frame.size
         guard let origin = AXValueCreate(.cgPoint, &point), let dimensions = AXValueCreate(.cgSize, &size) else { return false }
         let position = kAXPositionAttribute as CFString
-        // A large window may be constrained to its old monitor until resized.
-        // Retry positioning after sizing even if the first placement was rejected.
-        AXUIElementSetAttributeValue(window, position, origin)
+        // Shrink a maximized window on its source display before crossing
+        // the seam. Moving first can leave the title bar on the source.
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
         AXUIElementSetAttributeValue(window, position, origin)
-        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        guard let focused = read(app, kAXFocusedWindowAttribute), CFEqual(focused, window),
-              read(window, kAXMinimizedAttribute) as? Bool != true else { return false }
-        guard let value = read(window, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
-              AXValueGetValue(value as! AXValue, .cgPoint, &point) else { return false }
-        guard let extent = read(window, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(),
-              AXValueGetValue(extent as! AXValue, .cgSize, &size) else { return false }
+        guard read(window, kAXMinimizedAttribute) as? Bool != true,
+              let actual = windowFrame(window) else { return false }
+        size = actual.size
+        point = actual.origin
         let display = frame.insetBy(dx: -10, dy: -36)
         let overlap = display.intersection(CGRect(origin: point, size: size))
         return !overlap.isNull && overlap.width >= min(display.width, size.width) * 0.6 &&
